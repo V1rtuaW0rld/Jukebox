@@ -8,6 +8,7 @@ import musicbrainzngs
 from dotenv import load_dotenv
 
 import sys
+import db_config
 
 # ---------------------------------------------------------
 # CONFIGURATION
@@ -18,14 +19,23 @@ load_dotenv(ENV_PATH)
 
 if getattr(sys, 'frozen', False):
     FPCALC_PATH = os.path.join(sys._MEIPASS, "fpcalc.exe")
-    DB_NAME = os.path.join(sys._MEIPASS, "jukebox.db")
 else:
     FPCALC_PATH = os.path.join(BASE_DIR, "fpcalc.exe")
-    DB_NAME = os.path.join(BASE_DIR, "jukebox.db")
+DB_NAME = db_config.resolve_db_path()
 
 ACOUSTID_API_KEY = os.getenv("ACOUSTID_API_KEY", "hLiR6XeAeq")
 MB_EMAIL = os.getenv("MUSICBRAINZ_EMAIL", "ddrtsdr@yahoo.fr")
 musicbrainzngs.set_useragent("WinJukeBox", "1.0", MB_EMAIL)
+
+
+def reload_config():
+    """Recharge les variables depuis .env."""
+    global DB_NAME, ACOUSTID_API_KEY, MB_EMAIL
+    load_dotenv(ENV_PATH, override=True)
+    DB_NAME = db_config.resolve_db_path()
+    ACOUSTID_API_KEY = os.getenv("ACOUSTID_API_KEY", "hLiR6XeAeq")
+    MB_EMAIL = os.getenv("MUSICBRAINZ_EMAIL", "ddrtsdr@yahoo.fr")
+    musicbrainzngs.set_useragent("WinJukeBox", "1.0", MB_EMAIL)
 
 # ---------------------------------------------------------
 # ETAPE 1 : ANALYSE ACOUSTIQUE (DYNAMIQUE)

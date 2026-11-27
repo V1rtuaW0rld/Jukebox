@@ -446,10 +446,13 @@
 
             <!-- CURRENT PATH -->
             <div
-                style="padding: 12px 15px; background: #111; color: #ddd; font-family: monospace; font-size: 0.9em; border-bottom: 1px solid #333; display: flex; align-items: center; gap: 10px;">
+                style="padding: 12px 15px; background: #111; color: #ddd; font-family: monospace; font-size: 0.9em; border-bottom: 1px solid #333; display: flex; align-items: center; gap: 8px;">
                 <span style="color: #666;">📂</span>
-                <span id="fpCurrentPath"
-                    style="white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">...</span>
+                <input type="text" id="fpPathInput" placeholder="Ex: M:\ ou \\192.168.0.3\music"
+                    onkeydown="if(event.key==='Enter'){event.preventDefault(); fpNavigateInput();}"
+                    style="flex-grow: 1; background: #1a1a1a; border: 1px solid #333; color: #eee; padding: 6px 10px; border-radius: 6px; font-family: monospace; font-size: 0.9em; outline: none;">
+                <button type="button" onclick="fpNavigateInput()"
+                    style="padding: 6px 12px; border-radius: 6px; border: 1px solid #444; background: #333; color: #fff; cursor: pointer; font-size: 0.85em;">Ouvrir</button>
             </div>
 
             <!-- LIST -->

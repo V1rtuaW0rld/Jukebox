@@ -10,6 +10,7 @@ import json
 import sys
 
 from dotenv import load_dotenv
+import db_config
 
 # --- CONFIGURATION (Avec Robustesse) ---
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -24,13 +25,23 @@ MUSIC_FOLDER = os.path.normpath(os.getenv("MUSIC_FOLDER", "//192.168.0.3/music")
 
 # Détection de l'environnement (Frozen/Dev) pour la DB
 if getattr(sys, 'frozen', False):
-    import sys
     base_path = sys._MEIPASS
 else:
     base_path = os.path.dirname(os.path.abspath(__file__))
 
-DB_NAME = os.path.join(base_path, "jukebox.db")
+DB_NAME = db_config.resolve_db_path()
 FAST_SCAN_STATUS_PATH = os.path.join(base_path, "fast_scan_status.json")
+
+
+def reload_config():
+    """Recharge MUSIC_FOLDER et DB_NAME depuis .env."""
+    global MUSIC_FOLDER, DB_NAME
+    try:
+        load_dotenv(ENV_PATH, override=True)
+    except Exception:
+        pass
+    MUSIC_FOLDER = os.path.normpath(os.getenv("MUSIC_FOLDER", "//192.168.0.3/music"))
+    DB_NAME = db_config.resolve_db_path()
 
 def send_update(data):
     """Envoie une mise à jour JSON sur stdout et la sauvegarde dans un fichier."""
@@ -117,8 +128,7 @@ def fast_scan_statut_full():
     # 1. INITIALISATION DU CHRONO ET CONNEXION
     start_time = time.time()
     
-    conn = sqlite3.connect(DB_NAME)
-    conn.execute("PRAGMA journal_mode=WAL")
+    conn = db_config.connect_shared_db(DB_NAME, attach_local_queue=False, timeout=30)
     c = conn.cursor()
 
     # 1.bis SÉCURITÉ NAS

@@ -6,7 +6,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Jukebox</title>
     <link rel="icon" type="image/png" href="/static/jukebox.png">
-    <link rel="stylesheet" href="/static/style.css?v=20261126">
+    <link rel="stylesheet" href="/static/style.css?v=20261127b">
 </head>
 
 <body>
@@ -298,7 +298,20 @@
                             <div style="display: flex; gap: 8px;">
                                 <input type="text" id="conf_music_folder" required placeholder="\\192.168.0.3\music"
                                     style="flex-grow: 1; background: rgba(255,255,255,0.05); border: 1px solid rgba(255,255,255,0.1); color: white; padding: 10px; border-radius: 8px; font-size: 0.9em; outline: none;">
-                                <button type="button" onclick="openFolderPicker()"
+                                <button type="button" onclick="openFolderPicker('conf_music_folder')"
+                                    style="background: rgba(255,255,255,0.1); border: 1px solid rgba(255,255,255,0.2); color: white; padding: 0 12px; border-radius: 8px; cursor: pointer; font-size: 1.2em;">📂</button>
+                            </div>
+                        </div>
+
+                        <!-- DATABASE PATH -->
+                        <div style="display: flex; flex-direction: column; gap: 5px;">
+                            <label
+                                style="font-size: 10px; color: #aaa; letter-spacing: 0.1em; text-transform: uppercase;">Database
+                                Path (Partagée / Locale)</label>
+                            <div style="display: flex; gap: 8px;">
+                                <input type="text" id="conf_db_path" placeholder="Vide = local (ou //192.168.0.3/music/jukebox.db)"
+                                    style="flex-grow: 1; background: rgba(255,255,255,0.05); border: 1px solid rgba(255,255,255,0.1); color: white; padding: 10px; border-radius: 8px; font-size: 0.9em; outline: none;">
+                                <button type="button" onclick="openFolderPicker('conf_db_path')"
                                     style="background: rgba(255,255,255,0.1); border: 1px solid rgba(255,255,255,0.2); color: white; padding: 0 12px; border-radius: 8px; cursor: pointer; font-size: 1.2em;">📂</button>
                             </div>
                         </div>
@@ -429,8 +442,8 @@
         </div>
     </div>
 
-    <script src="/static/app.js?v=20261126"></script>
-    <script src="/static/settings.js"></script>
+    <script src="/static/app.js?v=20261127b"></script>
+    <script src="/static/settings.js?v=20261127b"></script>
 
     <!-- FOLDER PICKER MODAL -->
     <div id="folderPickerModal"
@@ -450,10 +463,13 @@
 
             <!-- CURRENT PATH -->
             <div
-                style="padding: 12px 15px; background: #111; color: #ddd; font-family: monospace; font-size: 0.9em; border-bottom: 1px solid #333; display: flex; align-items: center; gap: 10px;">
+                style="padding: 12px 15px; background: #111; color: #ddd; font-family: monospace; font-size: 0.9em; border-bottom: 1px solid #333; display: flex; align-items: center; gap: 8px;">
                 <span style="color: #666;">📂</span>
-                <span id="fpCurrentPath"
-                    style="white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">...</span>
+                <input type="text" id="fpPathInput" placeholder="Ex: M:\ ou \\192.168.0.3\music"
+                    onkeydown="if(event.key==='Enter'){event.preventDefault(); fpNavigateInput();}"
+                    style="flex-grow: 1; background: #1a1a1a; border: 1px solid #333; color: #eee; padding: 6px 10px; border-radius: 6px; font-family: monospace; font-size: 0.9em; outline: none;">
+                <button type="button" onclick="fpNavigateInput()"
+                    style="padding: 6px 12px; border-radius: 6px; border: 1px solid #444; background: #333; color: #fff; cursor: pointer; font-size: 0.85em;">Ouvrir</button>
             </div>
 
             <!-- LIST -->

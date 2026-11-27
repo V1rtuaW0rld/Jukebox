@@ -5,14 +5,20 @@
  */
 async function loadSettings() {
     try {
-        const res = await fetch("/api/settings");
+        const apiBase = (typeof API_BASE_URL !== 'undefined' ? API_BASE_URL : '');
+        const res = await fetch(`${apiBase}/api/settings`);
         const data = await res.json();
 
         const musicFolder = document.getElementById("conf_music_folder");
+        const dbPath = document.getElementById("conf_db_path");
         const mbEmail = document.getElementById("conf_mb_email");
         const acoustidKey = document.getElementById("conf_acoustid_key");
 
         if (musicFolder) musicFolder.value = data.music_folder || "";
+        if (dbPath) {
+            dbPath.value = data.db_path || "";
+            if (data.resolved_db_path) dbPath.title = `BDD active : ${data.resolved_db_path}`;
+        }
         if (mbEmail) mbEmail.value = data.musicbrainz_email || "";
         if (acoustidKey) acoustidKey.value = data.acoustid_api_key || "";
 
@@ -29,32 +35,44 @@ async function saveSettings(event) {
         msgDiv.innerText = "Saving...";
     }
 
+    const apiBase = (typeof API_BASE_URL !== 'undefined' ? API_BASE_URL : '');
+    const musicEl = document.getElementById("conf_music_folder");
+    const dbPathEl = document.getElementById("conf_db_path");
+    const mbEl = document.getElementById("conf_mb_email");
+    const acEl = document.getElementById("conf_acoustid_key");
     const settings = {
-        music_folder: document.getElementById("conf_music_folder").value,
-        musicbrainz_email: document.getElementById("conf_mb_email").value,
-        acoustid_api_key: document.getElementById("conf_acoustid_key").value
+        music_folder: musicEl ? musicEl.value : "",
+        db_path: dbPathEl ? dbPathEl.value : "",
+        musicbrainz_email: mbEl ? mbEl.value : "",
+        acoustid_api_key: acEl ? acEl.value : ""
     };
 
     try {
-        const res = await fetch("/api/settings", {
+        const res = await fetch(`${apiBase}/api/settings`, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify(settings)
         });
 
         if (res.ok) {
+            const result = await res.json();
             if (msgDiv) {
                 msgDiv.style.color = "#1db954";
-                msgDiv.innerText = "Saved! (Updating env...)";
-                setTimeout(() => {
-                    msgDiv.innerText = "Settings saved! (Server updated)";
-                }, 1000);
+                msgDiv.innerText = result.message || "Settings saved! (Server updated)";
             }
+            if (typeof loadPlaylistFromServer === "function") loadPlaylistFromServer();
         } else {
-            console.error("Erreur save settings:", await res.text());
+            let errText = "Error saving settings.";
+            try {
+                const errJson = await res.json();
+                if (errJson && errJson.detail) errText = errJson.detail;
+            } catch (_) {
+                errText = await res.text();
+            }
+            console.error("Erreur save settings:", errText);
             if (msgDiv) {
-                msgDiv.style.color = "red";
-                msgDiv.innerText = "Error saving settings.";
+                msgDiv.style.color = "#ff5252";
+                msgDiv.innerText = errText;
             }
         }
     } catch (e) {
@@ -87,13 +105,22 @@ window.saveSettings = saveSettings;
 // --- FOLDER PICKER ---
 
 let fpCurrentPath = "";
+let fpTargetInputId = "conf_music_folder";
 
-function openFolderPicker() {
+function openFolderPicker(targetInputId = "conf_music_folder") {
+    fpTargetInputId = targetInputId || "conf_music_folder";
     const modal = document.getElementById("folderPickerModal");
     if (modal) modal.style.display = "flex";
 
     // Si un chemin est déjà saisi, on tente de l'ouvrir, sinon racine
-    const currentInput = document.getElementById("conf_music_folder").value;
+    const targetEl = document.getElementById(fpTargetInputId);
+    let currentInput = targetEl ? targetEl.value.trim() : "";
+    if (fpTargetInputId === "conf_db_path" && /\.(db|sqlite|sqlite3)$/i.test(currentInput)) {
+        currentInput = currentInput.replace(/[\\/][^\\/]+$/, "");
+        if (/^[A-Za-z]:$/.test(currentInput)) {
+            currentInput += "\\";
+        }
+    }
     loadFolderList(currentInput || "");
 }
 
@@ -102,39 +129,77 @@ function closeFolderPicker() {
     if (modal) modal.style.display = "none";
 }
 
-async function loadFolderList(path) {
+function setPickerInputValue(value) {
+    const input = document.getElementById(fpTargetInputId);
+    if (input) {
+        input.value = value;
+        input.style.borderColor = "#1DB954";
+        setTimeout(() => input.style.borderColor = "rgba(255,255,255,0.1)", 1000);
+    }
+    closeFolderPicker();
+}
+
+function fpNavigateInput() {
+    const pathInput = document.getElementById("fpPathInput");
+    const val = pathInput ? pathInput.value.trim() : "";
+    if (fpTargetInputId === "conf_db_path" && /\.(db|sqlite|sqlite3)$/i.test(val)) {
+        setPickerInputValue(val);
+        return;
+    }
+    loadFolderList(val);
+}
+
+async function loadFolderList(path, bannerWarning = "") {
+    const list = document.getElementById("fpFolderList");
+    if (list) {
+        list.innerHTML = `<div style="padding: 20px; text-align: center; color: #888;">Chargement...</div>`;
+    }
+
     try {
-        const encodedPath = encodeURIComponent(path);
-        const res = await fetch(`/api/browse?path=${encodedPath}`);
+        const apiBase = (typeof API_BASE_URL !== 'undefined' ? API_BASE_URL : '');
+        const encodedPath = encodeURIComponent(path || "");
+        const includeFiles = fpTargetInputId === "conf_db_path" ? "&include_files=.db,.sqlite,.sqlite3" : "";
+        const res = await fetch(`${apiBase}/api/browse?path=${encodedPath}${includeFiles}`);
         const data = await res.json();
 
         if (data.error) {
             console.warn("FolderPicker Error:", data.error);
-            // Si le chemin n'existe pas, on charge la racine
-            if (path !== "") loadFolderList("");
+            if (path && path !== "") {
+                return loadFolderList("", data.error);
+            }
+            if (list) {
+                list.innerHTML = `<div style="padding: 20px; text-align: center; color: #ff6b6b;">${data.error}</div>`;
+            }
             return;
         }
 
-        fpCurrentPath = data.current;
-        const displayPath = document.getElementById("fpCurrentPath");
-        if (displayPath) {
-            // Affichage intelligent : si drive, on affiche "PC", sinon le chemin
-            displayPath.innerText = fpCurrentPath || (data.folders.length > 0 && data.folders[0].is_drive ? "PC (Racine)" : "Racine");
-            displayPath.title = fpCurrentPath; // Tooltip avec chemin complet
+        fpCurrentPath = data.current || "";
+        const pathInput = document.getElementById("fpPathInput");
+        if (pathInput) {
+            pathInput.value = fpCurrentPath;
         }
 
         // Gestion bouton Parent
         const btnUp = document.getElementById("btnFpUp");
         if (btnUp) {
-            btnUp.disabled = (data.parent === fpCurrentPath);
-            btnUp.onclick = () => loadFolderList(data.parent);
+            btnUp.disabled = !fpCurrentPath;
+            btnUp.onclick = () => loadFolderList(data.parent || "");
         }
 
-        const list = document.getElementById("fpFolderList");
         if (list) {
             list.innerHTML = "";
 
-            data.folders.forEach(folder => {
+            if (bannerWarning) {
+                const warn = document.createElement("div");
+                warn.style.cssText = "padding: 8px 12px; margin-bottom: 8px; background: rgba(255, 165, 0, 0.15); border: 1px solid #ffa500; border-radius: 6px; color: #ffd280; font-size: 0.85em;";
+                warn.innerText = bannerWarning;
+                list.appendChild(warn);
+            }
+
+            const folders = data.folders || [];
+            const files = data.files || [];
+
+            folders.forEach(folder => {
                 const div = document.createElement("div");
                 div.style.padding = "10px 12px";
                 div.style.cursor = "pointer";
@@ -146,15 +211,13 @@ async function loadFolderList(path) {
                 div.style.borderRadius = "4px";
                 div.style.transition = "background 0.2s";
 
-                // Icon
-                const icon = folder.is_drive ? "💾" : "📁";
+                const icon = folder.is_remote ? "🌐" : (folder.is_drive ? "💾" : "📁");
 
                 div.innerHTML = `
                     <span style="font-size: 1.2em;">${icon}</span> 
                     <span style="font-weight: 500;">${folder.name}</span>
                 `;
 
-                // Events
                 div.onmouseover = () => div.style.background = "#333";
                 div.onmouseout = () => div.style.background = "transparent";
                 div.onclick = () => loadFolderList(folder.path);
@@ -162,31 +225,65 @@ async function loadFolderList(path) {
                 list.appendChild(div);
             });
 
-            if (data.folders.length === 0) {
-                list.innerHTML = `<div style="padding: 20px; text-align: center; color: #666; font-style: italic;">Dossier vide</div>`;
+            files.forEach(file => {
+                const div = document.createElement("div");
+                div.style.padding = "10px 12px";
+                div.style.cursor = "pointer";
+                div.style.borderBottom = "1px solid #333";
+                div.style.color = "#1db954";
+                div.style.display = "flex";
+                div.style.alignItems = "center";
+                div.style.gap = "12px";
+                div.style.borderRadius = "4px";
+                div.style.transition = "background 0.2s";
+
+                div.innerHTML = `
+                    <span style="font-size: 1.2em;">🗄️</span>
+                    <span style="font-weight: 600;">${file.name}</span>
+                `;
+
+                div.onmouseover = () => div.style.background = "rgba(29, 185, 84, 0.15)";
+                div.onmouseout = () => div.style.background = "transparent";
+                div.onclick = () => setPickerInputValue(file.path);
+
+                list.appendChild(div);
+            });
+
+            if (folders.length === 0 && files.length === 0) {
+                const empty = document.createElement("div");
+                empty.style.cssText = "padding: 20px; text-align: center; color: #666; font-style: italic;";
+                empty.innerText = "Dossier vide";
+                list.appendChild(empty);
             }
         }
 
     } catch (e) {
         console.error("Erreur FolderPicker:", e);
+        if (list) {
+            list.innerHTML = `<div style="padding: 20px; text-align: center; color: #ff6b6b;">Erreur réseau lors du chargement.</div>`;
+        }
     }
 }
 
 function fpGoUp() {
-    // Cette fonction est attachée dynamiquement dans loadFolderList
-    // Mais on la garde pour référence si besoin
+    // Attaché dynamiquement dans loadFolderList
 }
 
 function selectCurrentFolder() {
-    if (fpCurrentPath) {
-        const input = document.getElementById("conf_music_folder");
-        if (input) {
-            input.value = fpCurrentPath;
-            // Petit effet visuel pour confirmer
-            input.style.borderColor = "#1DB954";
-            setTimeout(() => input.style.borderColor = "rgba(255,255,255,0.1)", 1000);
+    const pathInput = document.getElementById("fpPathInput");
+    const chosen = fpCurrentPath || (pathInput ? pathInput.value.trim() : "");
+    if (chosen) {
+        if (fpTargetInputId === "conf_db_path") {
+            if (/\.(db|sqlite|sqlite3)$/i.test(chosen)) {
+                setPickerInputValue(chosen);
+                return;
+            }
+            const cleanFolder = chosen.replace(/[\\/]+$/, "");
+            const sep = chosen.includes("\\") ? "\\" : "/";
+            setPickerInputValue(`${cleanFolder}${sep}jukebox.db`);
+        } else {
+            setPickerInputValue(chosen);
         }
-        closeFolderPicker();
     }
 }
 
@@ -194,4 +291,5 @@ function selectCurrentFolder() {
 window.openFolderPicker = openFolderPicker;
 window.closeFolderPicker = closeFolderPicker;
 window.selectCurrentFolder = selectCurrentFolder;
+window.fpNavigateInput = fpNavigateInput;
 window.fpGoUp = fpGoUp;

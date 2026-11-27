@@ -11,6 +11,7 @@ import json
 import datetime
 import hashlib
 from dotenv import load_dotenv
+import db_config
 
 # --- CONFIGURATION ---
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -21,15 +22,22 @@ MUSIC_FOLDER = os.path.normpath(os.getenv("MUSIC_FOLDER", "//192.168.0.3/music")
 
 # Détection de l'environnement (Frozen/Dev) pour la DB
 if getattr(sys, 'frozen', False):
-    import sys
     base_path = sys._MEIPASS 
-    # Ou si le fichier est à côté de l'exe : base_path = os.path.dirname(sys.executable)
 else:
     base_path = os.path.dirname(os.path.abspath(__file__))
 
-DB_NAME = os.path.join(base_path, "jukebox.db")
+DB_NAME = db_config.resolve_db_path()
 SCAN_STATUS_PATH = os.path.join(base_path, "scan_status.json")
 BAD_TAGS = ["unknown", "none", "null", "v0", "v2", "titre", "artiste"] # <--- AJOUTE CETTE LIGNE
+
+
+def reload_config():
+    """Recharge MUSIC_FOLDER et DB_NAME depuis .env."""
+    global MUSIC_FOLDER, DB_NAME
+    load_dotenv(ENV_PATH, override=True)
+    MUSIC_FOLDER = os.path.normpath(os.getenv("MUSIC_FOLDER", "//192.168.0.3/music"))
+    DB_NAME = db_config.resolve_db_path()
+
 
 logging.basicConfig(
     level=logging.INFO,
@@ -37,9 +45,7 @@ logging.basicConfig(
 )
 
 def init_db():
-    conn = sqlite3.connect(DB_NAME)
-    conn.execute("PRAGMA journal_mode=WAL")
-    conn.execute("PRAGMA foreign_keys = ON")
+    conn = db_config.connect_shared_db(DB_NAME, attach_local_queue=False, timeout=30)
     c = conn.cursor()
     
     # 1. Table principale des pistes
@@ -229,16 +235,19 @@ def scan_music():
         return 
 
     # 2. RÉPARATION ET OPTIMISATION (Avant d'ouvrir la connexion WAL)
-    logging.info("Vérification d'intégrité et Réparation...")
-    try:
-        # On ajoute un timeout de 30s pour être sûr de ne pas échouer si Flask a le fichier ouvert
-        repair_conn = sqlite3.connect(DB_NAME, timeout=30) 
-        repair_conn.execute("PRAGMA integrity_check")
-        repair_conn.execute("VACUUM") # Reconstruit le fichier proprement
-        repair_conn.close()
-        logging.info("Base de données réparée et compactée.")
-    except Exception as e:
-        logging.warning(f"Note : Réparation ignorée (Base occupée ou déjà saine) : {e}")
+    if db_config.is_network_path(DB_NAME):
+        logging.info("BDD réseau détectée : réparation/VACUUM ignoré pour préserver l'accès partagé.")
+    else:
+        logging.info("Vérification d'intégrité et Réparation...")
+        try:
+            # On ajoute un timeout de 30s pour être sûr de ne pas échouer si Flask a le fichier ouvert
+            repair_conn = sqlite3.connect(DB_NAME, timeout=30) 
+            repair_conn.execute("PRAGMA integrity_check")
+            repair_conn.execute("VACUUM") # Reconstruit le fichier proprement
+            repair_conn.close()
+            logging.info("Base de données réparée et compactée.")
+        except Exception as e:
+            logging.warning(f"Note : Réparation ignorée (Base occupée ou déjà saine) : {e}")
 
     # 3. INITIALISATION NORMALE
     conn = init_db()

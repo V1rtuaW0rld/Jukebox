@@ -20,6 +20,7 @@ import glob
 from fastapi.responses import JSONResponse
 import datetime
 import tag  # Import ici
+import db_config
 from dotenv import load_dotenv, set_key
 from pydantic import BaseModel
 
@@ -73,7 +74,7 @@ else:
     base_path = os.path.dirname(os.path.abspath(__file__))
 
 MPV_PATH = os.path.join(base_path, "mpv.exe")
-DB_NAME = os.path.join(base_path, "jukebox.db")
+DB_NAME = db_config.resolve_db_path()
 SCAN_STATUS_PATH = os.path.join(base_path, "scan_status.json")
 FAST_SCAN_STATUS_PATH = os.path.join(base_path, "fast_scan_status.json")
 STATIC_PATH = os.path.join(BASE_DIR, "static")
@@ -95,10 +96,7 @@ current_mode = "playlist"   # playlist, album, folder
 active_scan_process = None  # Tracking du scan en cours
 
 def get_db_conn():
-    conn = sqlite3.connect(DB_NAME, timeout=30)
-    conn.execute("PRAGMA journal_mode=WAL")
-    conn.execute("PRAGMA foreign_keys = ON")
-    return conn
+    return db_config.connect_shared_db(DB_NAME, attach_local_queue=True, timeout=30)
 
 
 
@@ -178,21 +176,30 @@ def init_db():
                       file_size INTEGER DEFAULT 0,
                       file_mtime REAL DEFAULT 0)''')
 
-        # 2. Tables Playlist
-        c.execute('''CREATE TABLE IF NOT EXISTS playlist 
+        # 2. Tables Queue Locale (spécifiques à ce poste Windows dans local_queue.db)
+        c.execute('''CREATE TABLE IF NOT EXISTS local_q.playlist 
                      (id INTEGER PRIMARY KEY AUTOINCREMENT, 
                       track_id INTEGER NOT NULL, 
                       position INTEGER NOT NULL)''')
 
-        c.execute('''CREATE TABLE IF NOT EXISTS shuffled_playlist 
+        c.execute('''CREATE TABLE IF NOT EXISTS local_q.shuffled_playlist 
                      (id INTEGER PRIMARY KEY AUTOINCREMENT, 
                       track_id INTEGER NOT NULL, 
                       position INTEGER NOT NULL)''')
                       
-        c.execute('''CREATE TABLE IF NOT EXISTS playlist_album 
+        c.execute('''CREATE TABLE IF NOT EXISTS local_q.playlist_album 
                      (id INTEGER PRIMARY KEY AUTOINCREMENT, 
                       track_id INTEGER NOT NULL, 
                       position INTEGER NOT NULL)''')
+
+        c.execute('''CREATE TABLE IF NOT EXISTS local_q.playlist_folder 
+                     (id INTEGER PRIMARY KEY AUTOINCREMENT, 
+                      position INTEGER,
+                      title TEXT DEFAULT '',
+                      artist TEXT DEFAULT '',
+                      album TEXT DEFAULT '',
+                      path TEXT DEFAULT '',
+                      cover_path TEXT DEFAULT '')''')
 
         # 3. Tables Saved Playlists
         c.execute('''CREATE TABLE IF NOT EXISTS saved_playlists_info 
@@ -267,38 +274,38 @@ def handle_previous(current_id):
     try:
         # --- 1. MODE FOLDER ---
         if current_mode == "folder":
-            cur.execute("SELECT position FROM playlist_folder WHERE path = ?", (str(current_id),))
+            cur.execute("SELECT position FROM local_q.playlist_folder WHERE path = ?", (str(current_id),))
             res_f = cur.fetchone()
             if res_f:
                 # On cherche la position inférieure, triée en DESC pour avoir le plus proche
-                cur.execute("SELECT path FROM playlist_folder WHERE position < ? ORDER BY position DESC LIMIT 1", (res_f[0],))
+                cur.execute("SELECT path FROM local_q.playlist_folder WHERE position < ? ORDER BY position DESC LIMIT 1", (res_f[0],))
                 row = cur.fetchone()
                 return {"path": row[0] if row else None}
             return {"path": None}
 
         # --- 2. MODE ALBUM ---
-        cur.execute("SELECT position FROM playlist_album WHERE track_id = ?", (current_id,))
+        cur.execute("SELECT position FROM local_q.playlist_album WHERE track_id = ?", (current_id,))
         res_a = cur.fetchone()
         if res_a:
-            cur.execute("SELECT track_id FROM playlist_album WHERE position < ? ORDER BY position DESC LIMIT 1", (res_a[0],))
+            cur.execute("SELECT track_id FROM local_q.playlist_album WHERE position < ? ORDER BY position DESC LIMIT 1", (res_a[0],))
             row = cur.fetchone()
             return {"id": row[0] if row else None}
 
         # --- 3. GESTION DU SHUFFLE (Initialisation si nécessaire) ---
         if shuffle_mode:
-            cur.execute("SELECT COUNT(*) FROM shuffled_playlist")
+            cur.execute("SELECT COUNT(*) FROM local_q.shuffled_playlist")
             if cur.fetchone()[0] == 0:
-                cur.execute("SELECT track_id FROM playlist")
+                cur.execute("SELECT track_id FROM local_q.playlist")
                 ids = [r[0] for r in cur.fetchall()]
                 if ids:
                     import random
                     random.shuffle(ids)
                     for i, tid in enumerate(ids):
-                        cur.execute("INSERT INTO shuffled_playlist (track_id, position) VALUES (?, ?)", (tid, i))
+                        cur.execute("INSERT INTO local_q.shuffled_playlist (track_id, position) VALUES (?, ?)", (tid, i))
                     conn.commit()
 
         # --- 4. LOGIQUE PLAYLIST (Normal ou Shuffle) ---
-        table = "shuffled_playlist" if shuffle_mode else "playlist"
+        table = "local_q.shuffled_playlist" if shuffle_mode else "local_q.playlist"
 
         # Sécurité si current_id est invalide
         if not current_id or current_id == 0:
@@ -336,42 +343,42 @@ def handle_next(current_id):
     try:
         # --- 1. MODE FOLDER ---
         if current_mode == "folder":
-            cur.execute("SELECT position FROM playlist_folder WHERE path = ?", (str(current_id),))
+            cur.execute("SELECT position FROM local_q.playlist_folder WHERE path = ?", (str(current_id),))
             res_f = cur.fetchone()
             if res_f:
-                cur.execute("SELECT path FROM playlist_folder WHERE position > ? ORDER BY position ASC LIMIT 1", (res_f[0],))
+                cur.execute("SELECT path FROM local_q.playlist_folder WHERE position > ? ORDER BY position ASC LIMIT 1", (res_f[0],))
                 row = cur.fetchone()
                 return {"path": row[0] if row else None}
             return {"path": None}
 
         # --- 2. MODE ALBUM ---
-        cur.execute("SELECT position FROM playlist_album WHERE track_id = ?", (current_id,))
+        cur.execute("SELECT position FROM local_q.playlist_album WHERE track_id = ?", (current_id,))
         res_a = cur.fetchone()
         if res_a:
-            cur.execute("SELECT track_id FROM playlist_album WHERE position > ? ORDER BY position ASC LIMIT 1", (res_a[0],))
+            cur.execute("SELECT track_id FROM local_q.playlist_album WHERE position > ? ORDER BY position ASC LIMIT 1", (res_a[0],))
             row = cur.fetchone()
             if row:
                 return {"id": row[0]}
             else:
-                cur.execute("DELETE FROM playlist_album")
+                cur.execute("DELETE FROM local_q.playlist_album")
                 conn.commit()
                 return {"id": None}
 
         # --- 3. GESTION DU SHUFFLE (Ton bloc indispensable) ---
         if shuffle_mode:
-            cur.execute("SELECT COUNT(*) FROM shuffled_playlist")
+            cur.execute("SELECT COUNT(*) FROM local_q.shuffled_playlist")
             if cur.fetchone()[0] == 0:
-                cur.execute("SELECT track_id FROM playlist")
+                cur.execute("SELECT track_id FROM local_q.playlist")
                 ids = [r[0] for r in cur.fetchall()]
                 if ids:
                     import random
                     random.shuffle(ids)
                     for i, tid in enumerate(ids):
-                        cur.execute("INSERT INTO shuffled_playlist (track_id, position) VALUES (?, ?)", (tid, i))
+                        cur.execute("INSERT INTO local_q.shuffled_playlist (track_id, position) VALUES (?, ?)", (tid, i))
                     conn.commit()
 
         # --- 4. LOGIQUE PLAYLIST (Normal ou Shuffle) ---
-        table = "shuffled_playlist" if shuffle_mode else "playlist"
+        table = "local_q.shuffled_playlist" if shuffle_mode else "local_q.playlist"
 
         # On cherche la position actuelle
         cur.execute(f"SELECT position FROM {table} WHERE track_id = ?", (current_id,))
@@ -743,7 +750,7 @@ def get_status():
         if current_folder_index is not None:
             cur.execute("""
                 SELECT title, artist, album, path, cover_path
-                FROM playlist_folder
+                FROM local_q.playlist_folder
                 WHERE position = ?
             """, (current_folder_index,))
             row = cur.fetchone()
@@ -812,7 +819,7 @@ async def play_album_now(data: dict): # data: dict est nécessaire pour FastAPI
     c = conn.cursor()
 
     try:
-        c.execute("DELETE FROM playlist_album")
+        c.execute("DELETE FROM local_q.playlist_album")
         
         # On récupère les morceaux depuis la table 'tracks'
         tracks = c.execute(
@@ -829,7 +836,7 @@ async def play_album_now(data: dict): # data: dict est nécessaire pour FastAPI
         track_list.sort(key=lambda x: natural_key(os.path.basename(x['path'])))
 
         for index, track in enumerate(track_list):
-            c.execute("INSERT INTO playlist_album (track_id, position) VALUES (?, ?)", 
+            c.execute("INSERT INTO local_q.playlist_album (track_id, position) VALUES (?, ?)", 
                       (track['id'], index))
 
         conn.commit()
@@ -852,7 +859,13 @@ def bump_playlist_library_version():
 
 @app.get("/api/playlists/version")
 def get_playlist_library_version():
-    return {"version": playlist_library_version}
+    db_mtime = 0
+    try:
+        if os.path.exists(DB_NAME):
+            db_mtime = int(os.path.getmtime(DB_NAME) * 10)
+    except OSError:
+        pass
+    return {"version": playlist_library_version + db_mtime}
 
 
 def bump_playlist_active_version():
@@ -872,11 +885,11 @@ def add_to_playlist(track_id: int):
     cur = conn.cursor()
 
     # Trouver la prochaine position
-    cur.execute("SELECT COALESCE(MAX(position), 0) + 1 FROM playlist")
+    cur.execute("SELECT COALESCE(MAX(position), 0) + 1 FROM local_q.playlist")
     pos = cur.fetchone()[0]
 
     # Insérer dans la playlist active
-    cur.execute("INSERT INTO playlist (track_id, position) VALUES (?, ?)", (track_id, pos))
+    cur.execute("INSERT INTO local_q.playlist (track_id, position) VALUES (?, ?)", (track_id, pos))
 
     # 🔥 AJOUT : si une playlist est active, on insère aussi dans saved_playlists_content
     cur.execute("SELECT id FROM saved_playlists_info WHERE name = ?", (current_playlist_name,))
@@ -906,10 +919,10 @@ def get_playlist():
     cur = conn.cursor()
 
     cur.execute("""
-        SELECT playlist.track_id, tracks.title, tracks.artist
-        FROM playlist
-        JOIN tracks ON playlist.track_id = tracks.id
-        ORDER BY playlist.position ASC
+        SELECT p.track_id, tracks.title, tracks.artist
+        FROM local_q.playlist p
+        JOIN tracks ON p.track_id = tracks.id
+        ORDER BY p.position ASC
     """)
 
     songs = cur.fetchall()
@@ -925,7 +938,7 @@ def clear_playlist():
     cur = conn.cursor()
     
     # 1. Vider la playlist active
-    cur.execute("DELETE FROM playlist")
+    cur.execute("DELETE FROM local_q.playlist")
     
     # 2. Si on est sur une playlist sauvegardée, on VIDE aussi son contenu sauvegardé
     # (Comportement attendu : "Vider" vide vraiment tout)
@@ -970,7 +983,7 @@ async def create_new_playlist_db(request: Request):
         c.execute("SELECT id FROM saved_playlists_info WHERE name = ?", (name,))
         playlist_id = c.fetchone()[0]
 
-        c.execute("DELETE FROM playlist")
+        c.execute("DELETE FROM local_q.playlist")
 
         current_playlist_name = name
         
@@ -1012,7 +1025,7 @@ async def save_playlist(request: Request):
             playlist_id = c.lastrowid
 
         # 2. Récupérer les morceaux de la file d'attente actuelle
-        c.execute("SELECT track_id, position FROM playlist ORDER BY position")
+        c.execute("SELECT track_id, position FROM local_q.playlist ORDER BY position")
         current_tracks = c.fetchall()
 
         # 3. Sauvegarder les morceaux
@@ -1075,16 +1088,16 @@ async def load_saved_playlist(data: dict):
             current_playlist_name = res_name[0]
 
         # 1. On vide TOUT pour repartir à neuf
-        c.execute("DELETE FROM playlist")
-        c.execute("DELETE FROM shuffled_playlist")
-        c.execute("DELETE FROM playlist_album")
+        c.execute("DELETE FROM local_q.playlist")
+        c.execute("DELETE FROM local_q.shuffled_playlist")
+        c.execute("DELETE FROM local_q.playlist_album")
         
         # 2. On désactive le mode shuffle côté serveur
         shuffle_mode = False 
 
         # 3. On injecte les morceaux de la sauvegarde
         c.execute("""
-            INSERT INTO playlist (track_id, position)
+            INSERT INTO local_q.playlist (track_id, position)
             SELECT track_id, position 
             FROM saved_playlists_content 
             WHERE playlist_id = ?
@@ -1156,7 +1169,7 @@ def remove_from_playlist(track_id: int):
     cur = conn.cursor()
 
     # Supprimer dans la playlist active
-    cur.execute("DELETE FROM playlist WHERE track_id = ?", (track_id,))
+    cur.execute("DELETE FROM local_q.playlist WHERE track_id = ?", (track_id,))
 
     # 🔥 Supprimer aussi dans la sauvegarde si une playlist est active
     cur.execute("SELECT id FROM saved_playlists_info WHERE name = ?", (current_playlist_name,))
@@ -1185,12 +1198,12 @@ def enable_shuffle():
     cur = conn.cursor()
 
     # On récupère la playlist actuelle dans l'ordre
-    cur.execute("SELECT track_id FROM playlist ORDER BY position ASC")
+    cur.execute("SELECT track_id FROM local_q.playlist ORDER BY position ASC")
     rows = cur.fetchall()
     track_ids = [r[0] for r in rows]
 
     # On vide la shuffled_playlist
-    cur.execute("DELETE FROM shuffled_playlist")
+    cur.execute("DELETE FROM local_q.shuffled_playlist")
 
     if track_ids:
         # Mélange sans remise
@@ -1198,7 +1211,7 @@ def enable_shuffle():
         # On réinsère avec une position 1..N
         for idx, tid in enumerate(track_ids, start=1):
             cur.execute(
-                "INSERT INTO shuffled_playlist (track_id, position) VALUES (?, ?)",
+                "INSERT INTO local_q.shuffled_playlist (track_id, position) VALUES (?, ?)",
                 (tid, idx),
             )
 
@@ -1214,7 +1227,7 @@ def disable_shuffle():
     global shuffle_mode
     conn = get_db_conn()
     cur = conn.cursor()
-    cur.execute("DELETE FROM shuffled_playlist")
+    cur.execute("DELETE FROM local_q.shuffled_playlist")
     conn.commit()
     conn.close()
 
@@ -1258,7 +1271,7 @@ def get_next(current_id: str = Query(None)):
             # On vérifie en BDD si l'index suivant existe
             conn = get_db_conn()
             cur = conn.cursor()
-            cur.execute("SELECT position FROM playlist_folder WHERE position = ?", (new_index,))
+            cur.execute("SELECT position FROM local_q.playlist_folder WHERE position = ?", (new_index,))
             exists = cur.fetchone()
             conn.close()
             
@@ -1327,7 +1340,7 @@ def get_previous(current_id: str = Query(None)):
 def clear_album_table():
     conn = get_db_conn()
     cur = conn.cursor()
-    cur.execute("DELETE FROM playlist_album")
+    cur.execute("DELETE FROM local_q.playlist_album")
     conn.commit()
     conn.close()
     return {"status": "cleared"}
@@ -1367,7 +1380,7 @@ async def stream_track(track_id: int):
 async def stream_folder(position: int):
     conn = get_db_conn()
     cursor = conn.cursor()
-    cursor.execute("SELECT path FROM playlist_folder WHERE position = ?", (position,))
+    cursor.execute("SELECT path FROM local_q.playlist_folder WHERE position = ?", (position,))
     row = cursor.fetchone()
     conn.close()
     if row and row[0] and os.path.exists(row[0]):
@@ -1554,9 +1567,9 @@ def play_folder_track_pos(position: int, device: str = None):
 
     try:
         # 1. Reconstruction de la table temporaire
-        cur.execute("DELETE FROM playlist_folder")
+        cur.execute("DELETE FROM local_q.playlist_folder")
         cur.execute("""
-            INSERT INTO playlist_folder (position, title, artist, album, path, cover_path)
+            INSERT INTO local_q.playlist_folder (position, title, artist, album, path, cover_path)
             SELECT 
                 ROW_NUMBER() OVER (ORDER BY id) - 1 AS position,
                 title, artist, album, path, cover_path
@@ -1566,7 +1579,7 @@ def play_folder_track_pos(position: int, device: str = None):
         conn.commit()
 
         # 2. Récupération du chemin
-        cur.execute("SELECT path FROM playlist_folder WHERE position = ?", (position,))
+        cur.execute("SELECT path FROM local_q.playlist_folder WHERE position = ?", (position,))
         row = cur.fetchone()
         
         if row:
@@ -1617,13 +1630,13 @@ async def play_folder_now(data: dict):
         track_list.sort(key=lambda x: natural_key(os.path.basename(x['path'])))
 
         # On vide la table
-        cur.execute("DELETE FROM playlist_album")
+        cur.execute("DELETE FROM local_q.playlist_album")
         
         # INSERTION AVEC POSITION
         # On utilise enumerate pour générer l'index (0, 1, 2...)
         for index, track in enumerate(track_list):
             cur.execute("""
-                INSERT INTO playlist_album (track_id, position) 
+                INSERT INTO local_q.playlist_album (track_id, position) 
                 VALUES (?, ?)
             """, (track['id'], index))
         
@@ -1677,7 +1690,7 @@ async def add_folder_to_playlist_db(data: dict):
             return {"status": "error", "message": "Aucun morceau trouvé"}
 
         # 2. Position pour la file d'attente (playlist)
-        cur.execute("SELECT COALESCE(MAX(position), 0) + 1 FROM playlist")
+        cur.execute("SELECT COALESCE(MAX(position), 0) + 1 FROM local_q.playlist")
         pos_p = cur.fetchone()[0]
 
         # 3. Récupérer l'ID de la playlist sauvegardée via son NOM (comme ton ancien code)
@@ -1688,7 +1701,7 @@ async def add_folder_to_playlist_db(data: dict):
         # 4. On boucle pour tout insérer
         for t_id in track_ids:
             # Dans la file d'attente immédiate
-            cur.execute("INSERT INTO playlist (track_id, position) VALUES (?, ?)", (t_id, pos_p))
+            cur.execute("INSERT INTO local_q.playlist (track_id, position) VALUES (?, ?)", (t_id, pos_p))
             
             # Dans la playlist sauvegardée (si elle existe)
             if playlist_id:
@@ -1740,7 +1753,7 @@ def universal_player(file_path, mode, identifier, device=None):
         conn = get_db_conn()
         cur = conn.cursor()
         if mode == "folder":
-            cur.execute("SELECT title, artist, album FROM playlist_folder WHERE position = ?", (identifier,))
+            cur.execute("SELECT title, artist, album FROM local_q.playlist_folder WHERE position = ?", (identifier,))
         else:
             cur.execute("SELECT title, artist, album FROM tracks WHERE id = ?", (identifier,))
         
@@ -1916,7 +1929,20 @@ async def run_reindex(request: Request):
         return StreamingResponse(reattach_stream(), media_type="text/event-stream")
 
     def run_scan_thread():
-        indexMusicinDB.run_scan()
+        try:
+            indexMusicinDB.run_scan()
+        finally:
+            db_config.release_scan_lock(DB_NAME)
+
+    ok_lock, lock_info = db_config.acquire_scan_lock("deep", DB_NAME)
+    if not ok_lock:
+        host = lock_info.get("host", "un autre poste") if lock_info else "un autre poste"
+        scan_t = lock_info.get("type", "scan") if lock_info else "scan"
+        async def locked_stream():
+            err_msg = json.dumps({"status": "error", "error": f"Indexation ({scan_t}) déjà en cours sur {host}."})
+            yield f"data: {err_msg}\n\n"
+            yield "data: {\"done\": true}\n\n"
+        return StreamingResponse(locked_stream(), media_type="text/event-stream")
 
     async def generate_progress():
         global active_scan_process
@@ -1983,7 +2009,20 @@ async def run_fast_reindex(request: Request):
         return StreamingResponse(reattach_stream(), media_type="text/event-stream")
 
     def run_fast_thread():
-        fastReIndex.run_fast_scan()
+        try:
+            fastReIndex.run_fast_scan()
+        finally:
+            db_config.release_scan_lock(DB_NAME)
+
+    ok_lock, lock_info = db_config.acquire_scan_lock("fast", DB_NAME)
+    if not ok_lock:
+        host = lock_info.get("host", "un autre poste") if lock_info else "un autre poste"
+        scan_t = lock_info.get("type", "scan") if lock_info else "scan"
+        async def locked_fast_stream():
+            err_msg = json.dumps({"status": "error", "error": f"Indexation ({scan_t}) déjà en cours sur {host}."})
+            yield f"data: {err_msg}\n\n"
+            yield "data: {\"done\": true}\n\n"
+        return StreamingResponse(locked_fast_stream(), media_type="text/event-stream")
 
     async def generate_progress():
         global active_scan_process
@@ -2198,72 +2237,106 @@ async def get_settings():
     """Renvoie la configuration actuelle (env ou défaut)"""
     return {
         "music_folder": os.getenv("MUSIC_FOLDER", r"\\192.168.0.3\music"),
+        "db_path": os.getenv("DB_PATH", ""),
+        "resolved_db_path": DB_NAME,
         "musicbrainz_email": os.getenv("MUSICBRAINZ_EMAIL", "ddrtsdr@yahoo.fr"),
         "acoustid_api_key": os.getenv("ACOUSTID_API_KEY", "hLiR6XeAeq")
     }
 
 @app.get("/api/browse")
-async def get_browse(path: str = ""):
+async def get_browse(path: str = "", include_files: str = ""):
     """
-    Parcourt les dossiers du serveur.
-    - Si path vide : retourne les lecteurs (C:\\, D:\\) sous Windows, ou / sous Linux.
-    - Sinon : retourne les sous-dossiers.
+    Parcourt les dossiers (et optionnellement les fichiers filtrés par extension) du serveur.
+    - Si path vide : liste instantanément les lecteurs sous Windows via GetLogicalDrives().
+    - Sinon : retourne les sous-dossiers et fichiers correspondants.
     """
     folders = []
-    current = path
+    files = []
+    current = (path or "").strip()
     parent = ""
 
     try:
-        # 1. Racine (Liste des lecteurs)
-        if not path:
+        # 1. Racine (Liste des lecteurs sans toucher le réseau)
+        if not current:
             if os.name == 'nt':
-                import string
-                drives = ['%s:\\' % d for d in string.ascii_uppercase if os.path.exists('%s:\\' % d)]
+                mask = ctypes.windll.kernel32.GetLogicalDrives()
                 current = ""
-                for d in drives:
-                    folders.append({"name": d, "path": d, "is_drive": True})
+                for i in range(26):
+                    if mask & (1 << i):
+                        d = f"{chr(65 + i)}:\\"
+                        dtype = ctypes.windll.kernel32.GetDriveTypeW(d)
+                        folders.append({
+                            "name": d,
+                            "path": d,
+                            "is_drive": True,
+                            "is_remote": (dtype == 4)
+                        })
             else:
                 current = "/"
-                folders.append({"name": "Root", "path": "/", "is_drive": True})
-        
+                folders.append({"name": "Root", "path": "/", "is_drive": True, "is_remote": False})
+
         # 2. Exploration d'un dossier
         else:
-            # Sécurité et Normalisation
-            safe_path = os.path.normpath(path)
-            if not os.path.exists(safe_path):
-                return {"error": "Path not found", "current": safe_path, "folders": []}
+            if os.name == 'nt' and len(current) == 2 and current[1] == ':' and current[0].isalpha():
+                current = current + "\\"
+
+            safe_path = os.path.normpath(current)
+            if os.path.isfile(safe_path):
+                safe_path = os.path.dirname(safe_path)
+
+            if not os.path.isdir(safe_path):
+                return {
+                    "error": f"Chemin introuvable ou inaccessible : {safe_path}",
+                    "current": safe_path,
+                    "parent": "",
+                    "folders": [],
+                    "files": []
+                }
 
             current = safe_path
             parent = os.path.dirname(safe_path)
-            
-            # Pour la racine d'un lecteur (ex: D:\), dirname renvoie D:\, donc on gère manuellement pour remonter à la liste des lecteurs
-            if len(parent) == len(safe_path): 
-                parent = "" 
+
+            # Racine de lecteur (D:\) ou racine UNC (\\host\share) -> remonte à la liste des lecteurs
+            if parent == safe_path or len(parent) == len(safe_path):
+                parent = ""
+
+            allowed_exts = [e.strip().lower() for e in include_files.split(",") if e.strip()]
 
             with os.scandir(safe_path) as it:
                 for entry in it:
-                    if entry.is_dir():
-                        folders.append({
-                            "name": entry.name,
-                            "path": entry.path,
-                            "is_drive": False
-                        })
-            
-            # Tri alphabétique
+                    try:
+                        if entry.is_dir():
+                            folders.append({
+                                "name": entry.name,
+                                "path": entry.path,
+                                "is_drive": False
+                            })
+                        elif allowed_exts and entry.is_file():
+                            if any(entry.name.lower().endswith(ext) for ext in allowed_exts):
+                                files.append({
+                                    "name": entry.name,
+                                    "path": entry.path
+                                })
+                    except OSError:
+                        continue
+
             folders.sort(key=lambda x: x['name'].lower())
+            files.sort(key=lambda x: x['name'].lower())
 
     except Exception as e:
         print(f"Erreur Browse: {e}")
-        return {"error": str(e)}
+        return {"error": str(e), "current": current, "parent": parent, "folders": [], "files": []}
 
     return {
         "current": current,
         "parent": parent,
-        "folders": folders
+        "folders": folders,
+        "files": files
     }
 
 class SettingsUpdate(BaseModel):
     music_folder: str
+    db_path: str = ""
     musicbrainz_email: str
     acoustid_api_key: str
 
@@ -2274,9 +2347,18 @@ async def update_settings(settings: SettingsUpdate):
         # 1. Nettoyage et Normalisation
         # On convertit tout en slashs (/) pour éviter les problèmes d'échappement dans le .env
         clean_path = settings.music_folder.strip().replace('\\', '/')
+        clean_db_path = (settings.db_path or "").strip().replace('\\', '/')
+
+        resolved_db = db_config.resolve_db_path(clean_db_path)
+        if clean_db_path:
+            parent_dir = os.path.dirname(resolved_db)
+            if not os.path.isdir(parent_dir):
+                raise HTTPException(status_code=400, detail=f"Dossier BDD inaccessible : {parent_dir}")
+        db_existed = os.path.exists(resolved_db)
         
         # 2. Réécriture COMPLÈTE du fichier .env (Pas de set_key qui append bêtement)
         new_content = f"MUSIC_FOLDER='{clean_path}'\n"
+        new_content += f"DB_PATH='{clean_db_path}'\n"
         new_content += f"MUSICBRAINZ_EMAIL='{settings.musicbrainz_email}'\n"
         new_content += f"ACOUSTID_API_KEY='{settings.acoustid_api_key}'\n"
         
@@ -2285,17 +2367,34 @@ async def update_settings(settings: SettingsUpdate):
         
         # 3. Rechargement immédiat
         os.environ["MUSIC_FOLDER"] = clean_path
+        os.environ["DB_PATH"] = clean_db_path
         os.environ["MUSICBRAINZ_EMAIL"] = settings.musicbrainz_email
         os.environ["ACOUSTID_API_KEY"] = settings.acoustid_api_key
         
-        # Mise à jour de la variable globale (avec conversion backslash pour l'OS)
-        global MUSIC_FOLDER
+        # Mise à jour des variables globales
+        global MUSIC_FOLDER, DB_NAME
         MUSIC_FOLDER = os.path.normpath(clean_path)
+        DB_NAME = resolved_db
+        init_db()
         
         # 4. Rechargement des modules dépendants
+        import indexMusicinDB
+        import fastReIndex
+        import infopipeline
         tag.reload_config()
+        indexMusicinDB.reload_config()
+        fastReIndex.reload_config()
+        infopipeline.reload_config()
 
-        return {"status": "ok", "message": "Configuration sauvegardée"}
+        bump_playlist_library_version()
+        bump_playlist_active_version()
+
+        msg = "Configuration sauvegardée"
+        if clean_db_path:
+            msg += " (BDD partagée connectée)" if db_existed else " (Nouvelle BDD créée)"
+        return {"status": "ok", "message": msg, "db_path": DB_NAME, "db_existed": db_existed}
+    except HTTPException:
+        raise
     except Exception as e:
         print(f"ERREUR SETTINGS: {e}")
         raise HTTPException(status_code=500, detail=str(e))

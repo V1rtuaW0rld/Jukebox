@@ -2978,6 +2978,14 @@ function startFullReindex() {
     activeReindexEventSource.onmessage = function (event) {
         try {
             const data = JSON.parse(event.data);
+            if (data.error) {
+                const countEl = document.getElementById('scan-count');
+                if (countEl) countEl.innerText = data.error;
+                if (btn) { btn.disabled = false; btn.innerText = "Full Reindex"; }
+                if (btnFast) btnFast.disabled = false;
+                alert("⚠️ " + data.error);
+                return;
+            }
             if (data.done) {
                 activeReindexEventSource.close();
                 activeReindexEventSource = null;
@@ -3052,6 +3060,13 @@ function startFastReindex() {
     activeFastReindexEventSource.onmessage = function (event) {
         try {
             const data = JSON.parse(event.data);
+            if (data.error) {
+                if (countEl) countEl.innerText = data.error;
+                if (btnFast) { btnFast.disabled = false; btnFast.innerText = "Fast Update"; }
+                if (btnDeep) btnDeep.disabled = false;
+                alert("⚠️ " + data.error);
+                return;
+            }
             if (data.done) {
                 activeFastReindexEventSource.close();
                 activeFastReindexEventSource = null;
