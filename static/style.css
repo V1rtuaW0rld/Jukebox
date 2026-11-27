@@ -722,6 +722,55 @@ body::before {
     transition: width 0.5s linear;
 }
 
+/* Poignée visuelle sur la frontière de progression */
+.playlist-item.playing-now::after,
+.song-item.playing-now::after,
+.album-track-item.playing-now::after,
+.file-card.playing-now::after {
+    content: "";
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: var(--progress, 0%);
+    width: 3px;
+    transform: translateX(-50%);
+    background: rgba(255, 255, 255, 0.85);
+    box-shadow: 0 0 8px rgba(29, 185, 84, 0.9);
+    z-index: 2;
+    pointer-events: none;
+    opacity: 0;
+    transition: opacity 0.15s ease;
+}
+
+.playlist-item.playing-now.scrub-hover,
+.song-item.playing-now.scrub-hover,
+.album-track-item.playing-now.scrub-hover,
+.file-card.playing-now.scrub-hover,
+.playlist-item.playing-now.scrubbing,
+.song-item.playing-now.scrubbing,
+.album-track-item.playing-now.scrubbing,
+.file-card.playing-now.scrubbing {
+    cursor: ew-resize;
+}
+
+.playlist-item.playing-now.scrub-hover::after,
+.song-item.playing-now.scrub-hover::after,
+.album-track-item.playing-now.scrub-hover::after,
+.file-card.playing-now.scrub-hover::after,
+.playlist-item.playing-now.scrubbing::after,
+.song-item.playing-now.scrubbing::after,
+.album-track-item.playing-now.scrubbing::after,
+.file-card.playing-now.scrubbing::after {
+    opacity: 1;
+}
+
+.playlist-item.playing-now.scrubbing::before,
+.song-item.playing-now.scrubbing::before,
+.album-track-item.playing-now.scrubbing::before,
+.file-card.playing-now.scrubbing::before {
+    transition: none !important;
+}
+
 /* Couleurs de texte et effet de lueur (Glow) */
 .playlist-item.playing-now .playlist-text,
 .song-item.playing-now .song-title,
@@ -2381,4 +2430,87 @@ body::before {
         align-items: center;
         justify-content: center;
     }
+}
+
+/* === MODAL CONFIRMATION VIDER PLAYLIST === */
+.confirm-modal {
+    display: none;
+    position: fixed;
+    inset: 0;
+    z-index: 25000;
+    background-color: rgba(0, 0, 0, 0.8);
+    backdrop-filter: blur(6px);
+    justify-content: center;
+    align-items: center;
+    padding: 16px;
+}
+
+.confirm-modal-content {
+    background-color: #181818;
+    border: 1px solid #333;
+    border-radius: 12px;
+    padding: 24px;
+    width: 100%;
+    max-width: 380px;
+    box-shadow: 0 12px 40px rgba(0, 0, 0, 0.85);
+    text-align: center;
+    color: #fff;
+    font-family: sans-serif;
+}
+
+.confirm-modal-content h3 {
+    margin: 0 0 12px 0;
+    font-size: 1.15rem;
+    color: #fff;
+}
+
+.confirm-modal-content p {
+    margin: 0 0 22px 0;
+    font-size: 0.95rem;
+    line-height: 1.45;
+    color: #b3b3b3;
+}
+
+.confirm-modal-actions {
+    display: flex;
+    justify-content: center;
+    gap: 12px;
+}
+
+.confirm-btn-cancel,
+.confirm-btn-danger {
+    flex: 1;
+    padding: 10px 16px;
+    border-radius: 24px;
+    font-size: 0.9rem;
+    font-weight: bold;
+    cursor: pointer;
+    transition: transform 0.12s ease, background-color 0.2s ease, border-color 0.2s ease;
+}
+
+.confirm-btn-cancel {
+    background: transparent;
+    border: 1px solid #555;
+    color: #ddd;
+}
+
+.confirm-btn-cancel:hover {
+    border-color: #888;
+    background: rgba(255, 255, 255, 0.08);
+}
+
+.confirm-btn-danger {
+    background: #e53935;
+    border: 1px solid #e53935;
+    color: #fff;
+}
+
+.confirm-btn-danger:hover {
+    background: #f44336;
+    border-color: #f44336;
+}
+
+.confirm-btn-cancel:active,
+.confirm-btn-danger:active {
+    transform: scale(0.97);
 }

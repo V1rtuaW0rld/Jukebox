@@ -1,0 +1,13 @@
+{
+    "appId": "com.virtuaworld.winjukebox",
+    "appName": "JukeBox",
+    "webDir": "www",
+    "bundledWebRuntime": false,
+    "server": {
+        "androidScheme": "http",
+        "allowNavigation": [
+            "*"
+        ]
+    },
+    "appendUserAgent": "WinJukeBoxAPK_jk_live_9f2e4b1a8c7d5e3f0b2a4c6e8d0f1a3c5b7e9d1f3a5c7e9b0d2f4a6c8e0d2f4"
+}

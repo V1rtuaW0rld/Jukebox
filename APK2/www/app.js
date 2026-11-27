@@ -8,6 +8,28 @@ let isLocalAudioEnabled = false;
 let currentLocalTrackId = null;
 let isWaitingForNextTrack = false;
 
+// --- INTERCEPTION DES REQUÊTES POUR BYPASS OAUTH2 ---
+// On surcharge la fonction fetch native de l'APK pour y glisser notre pass "X-Jukebox-Token"
+const originalFetch = window.fetch;
+window.fetch = async function(url, options = {}) {
+    // On n'ajoute le bypass QUE pour les requêtes externes vers virtuaworld.org
+    const isExternalJukebox = API_BASE_URL && 
+                             typeof url === 'string' && 
+                             url.startsWith(API_BASE_URL) && 
+                             url.includes("virtuaworld.org");
+
+    if (isExternalJukebox) {
+        options = { ...options };
+        options.headers = {
+            ...(options.headers || {}),
+            // On utilise le Basic Auth standard (admin:votre_super_secret_123)
+            // C'est le seul moyen fiable de bypasser oauth2-proxy sans cookies.
+            'Authorization': 'Basic ' + btoa('admin:votre_super_secret_123')
+        };
+    }
+    return originalFetch(url, options);
+};
+
 // --- DEBUGGER POUR APK ---
 function apkLog(msg) {
     console.log("[APK]: " + msg);

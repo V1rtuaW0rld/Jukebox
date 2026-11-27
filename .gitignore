@@ -3,6 +3,7 @@
 *.sqlite3
 
 # Environnement virtuel Python
+.venv/
 Lib/
 Scripts/
 Include/
@@ -31,6 +32,17 @@ sqlite3.exe
 APK/*
 APK2/*
 !APK2/www/
+APKsec/node_modules/
+APKsec/.idea/
+APKsec/android/.gradle/
+APKsec/android/.idea/
+APKsec/android/build/
+APKsec/android/app/build/
+APKsec/android/app/src/main/assets/public/
+APKsec/android/capacitor-cordova-android-plugins/
+APKsec/cd
+APKsec/dir
+APKsec/npm
 
 # Dossiers de dépendances ou ressources système
 share/

@@ -859,6 +859,8 @@ function formatTime(seconds) {
 
 let isDragging = false;
 let isDraggingPl = false;
+let isScrubbingRow = false;
+let currentTrackDuration = 0;
 let slider = null;
 let plSlider = null;
 
@@ -916,6 +918,167 @@ function initProgressBar() {
             if (currentTxt) currentTxt.innerText = formatTime(Number(e.target.value));
         });
     }
+
+    initPlayingRowScrub();
+}
+
+function initPlayingRowScrub() {
+    const PLAYING_ROW_SELECTOR = ".playlist-item.playing-now, .song-item.playing-now, .album-track-item.playing-now, .file-card.playing-now";
+    const IGNORE_SCRUB_SELECTOR = "button, a, input, select, textarea, .song-actions, .file-actions, .remove-btn";
+    let scrubCandidate = null;
+    let hoveredRow = null;
+    let suppressClickUntil = 0;
+
+    function updateScrubVisuals(clientX) {
+        if (!scrubCandidate) return;
+        const { rect } = scrubCandidate;
+        const pct = Math.max(0, Math.min(100, ((clientX - rect.left) / rect.width) * 100));
+        const newPos = Math.floor((pct / 100) * currentTrackDuration);
+        scrubCandidate.targetPos = newPos;
+
+        document.querySelectorAll(".playing-now").forEach(item => {
+            item.style.setProperty("--progress", pct + "%");
+        });
+
+        const currentTxt = document.getElementById("currentTime");
+        const plCurrentTxt = document.getElementById("plCurrentTime");
+        if (slider) slider.value = newPos;
+        if (plSlider) plSlider.value = newPos;
+        if (currentTxt) currentTxt.innerText = formatTime(newPos);
+        if (plCurrentTxt) plCurrentTxt.innerText = formatTime(newPos);
+    }
+
+    function activateScrub(clientX) {
+        if (!scrubCandidate || scrubCandidate.active) return;
+        scrubCandidate.active = true;
+        isScrubbingRow = true;
+        scrubCandidate.row.classList.add("scrubbing");
+        if (!scrubCandidate.isTouch) {
+            document.body.style.userSelect = "none";
+        }
+        updateScrubVisuals(clientX);
+    }
+
+    function startCandidate(e, clientX, clientY, isTouch) {
+        if (e.target.closest(IGNORE_SCRUB_SELECTOR)) return;
+        const row = e.target.closest(PLAYING_ROW_SELECTOR);
+        if (!row || currentTrackDuration <= 0) return;
+        const rect = row.getBoundingClientRect();
+        if (rect.width <= 0) return;
+
+        const currentPct = parseFloat(row.style.getPropertyValue("--progress")) || 0;
+        const boundaryX = rect.left + (currentPct / 100) * rect.width;
+        const nearBoundary = Math.abs(clientX - boundaryX) <= (isTouch ? 32 : 16);
+
+        scrubCandidate = {
+            row,
+            startX: clientX,
+            startY: clientY,
+            rect,
+            nearBoundary,
+            isTouch,
+            active: false,
+            targetPos: Math.floor((currentPct / 100) * currentTrackDuration)
+        };
+
+        if (nearBoundary) {
+            activateScrub(clientX);
+        }
+    }
+
+    function moveCandidate(e, clientX, clientY) {
+        if (!scrubCandidate) return;
+        if (!scrubCandidate.active) {
+            const dx = clientX - scrubCandidate.startX;
+            const dy = clientY - scrubCandidate.startY;
+            if (Math.abs(dy) > 10 && Math.abs(dy) > Math.abs(dx)) {
+                scrubCandidate = null;
+                return;
+            }
+            if (Math.abs(dx) > 8 && Math.abs(dx) > Math.abs(dy) * 1.4) {
+                activateScrub(clientX);
+            } else {
+                return;
+            }
+        }
+
+        if (e.cancelable) e.preventDefault();
+        updateScrubVisuals(clientX);
+    }
+
+    async function endCandidate() {
+        if (!scrubCandidate) return;
+        const { row, active, targetPos } = scrubCandidate;
+        scrubCandidate = null;
+
+        row.classList.remove("scrubbing");
+        document.body.style.userSelect = "";
+
+        if (active) {
+            suppressClickUntil = Date.now() + 300;
+            isScrubbingRow = false;
+            await fetch(`/setpos/${targetPos}`);
+            setTimeout(updateStatus, 300);
+        }
+    }
+
+    document.addEventListener("mousedown", (e) => {
+        if (e.button !== 0) return;
+        startCandidate(e, e.clientX, e.clientY, false);
+    });
+
+    document.addEventListener("mousemove", (e) => {
+        if (scrubCandidate) {
+            moveCandidate(e, e.clientX, e.clientY);
+            return;
+        }
+        const row = !e.target.closest(IGNORE_SCRUB_SELECTOR) ? e.target.closest(PLAYING_ROW_SELECTOR) : null;
+        if (hoveredRow && hoveredRow !== row) {
+            hoveredRow.classList.remove("scrub-hover");
+            hoveredRow = null;
+        }
+        if (row && currentTrackDuration > 0) {
+            hoveredRow = row;
+            const rect = row.getBoundingClientRect();
+            const currentPct = parseFloat(row.style.getPropertyValue("--progress")) || 0;
+            const boundaryX = rect.left + (currentPct / 100) * rect.width;
+            row.classList.toggle("scrub-hover", Math.abs(e.clientX - boundaryX) <= 16);
+        }
+    });
+
+    document.addEventListener("mouseup", () => {
+        endCandidate();
+    });
+
+    document.addEventListener("touchstart", (e) => {
+        if (e.touches.length !== 1) return;
+        startCandidate(e, e.touches[0].clientX, e.touches[0].clientY, true);
+    }, { passive: true });
+
+    document.addEventListener("touchmove", (e) => {
+        if (!scrubCandidate || e.touches.length !== 1) return;
+        moveCandidate(e, e.touches[0].clientX, e.touches[0].clientY);
+    }, { passive: false });
+
+    document.addEventListener("touchend", () => {
+        endCandidate();
+    });
+
+    document.addEventListener("touchcancel", () => {
+        if (scrubCandidate) {
+            scrubCandidate.row.classList.remove("scrubbing");
+            document.body.style.userSelect = "";
+            scrubCandidate = null;
+            isScrubbingRow = false;
+        }
+    });
+
+    document.addEventListener("click", (e) => {
+        if (Date.now() < suppressClickUntil) {
+            e.stopPropagation();
+            e.preventDefault();
+        }
+    }, true);
 }
 
 /**
@@ -1119,6 +1282,9 @@ async function updateStatus() {
         currentTrackId = newTrackId;
 
         // --- 3. BARRE DE PROGRESSION & TEMPS ---
+        if (data.duration > 0) {
+            currentTrackDuration = data.duration;
+        }
         const currentTxt = document.getElementById("currentTime");
         const totalTxt = document.getElementById("totalTime");
         if (!slider) slider = document.getElementById("progressSlider");
@@ -1128,7 +1294,7 @@ async function updateStatus() {
                 slider.max = Math.floor(data.duration);
                 if (totalTxt) totalTxt.innerText = formatTime(data.duration);
             }
-            if (!isDragging) {
+            if (!isDragging && !isScrubbingRow) {
                 slider.value = Math.floor(data.pos || 0);
                 if (currentTxt) currentTxt.innerText = formatTime(data.pos || 0);
             }
@@ -1144,7 +1310,7 @@ async function updateStatus() {
                 plSlider.max = Math.floor(data.duration);
                 if (plTotalTxt) plTotalTxt.innerText = formatTime(data.duration);
             }
-            if (!isDraggingPl) {
+            if (!isDraggingPl && !isScrubbingRow) {
                 plSlider.value = Math.floor(data.pos || 0);
                 if (plCurrentTxt) plCurrentTxt.innerText = formatTime(data.pos || 0);
             }
@@ -1158,10 +1324,12 @@ async function updateStatus() {
         }
 
         // On applique ce pourcentage à tous les éléments "playing-now"
-        const playingItems = document.querySelectorAll(".playing-now");
-        playingItems.forEach(item => {
-            item.style.setProperty("--progress", progressPct + "%");
-        });
+        if (!isScrubbingRow) {
+            const playingItems = document.querySelectorAll(".playing-now");
+            playingItems.forEach(item => {
+                item.style.setProperty("--progress", progressPct + "%");
+            });
+        }
 
         // --- 4. ÉTAT DU BOUTON PAUSE ---
         const btn = document.getElementById("pauseBtn");
@@ -1577,11 +1745,63 @@ function initPlaylistPanel() {
     const nextBtn = document.getElementById("nextBtn");
     const prevBtn = document.getElementById("prevBtn");
     const clearPlaylistBtn = document.getElementById("clearPlaylistBtn");
+    const confirmClearModal = document.getElementById("confirmClearModal");
+    const confirmClearMessage = document.getElementById("confirmClearMessage");
+    const cancelClearPlaylistBtn = document.getElementById("cancelClearPlaylistBtn");
+    const confirmClearPlaylistBtn = document.getElementById("confirmClearPlaylistBtn");
+
+    function closeConfirmClearModal() {
+        if (confirmClearModal) {
+            confirmClearModal.style.display = "none";
+        }
+    }
 
     if (clearPlaylistBtn) {
-        clearPlaylistBtn.addEventListener("click", async () => {
-            await fetch("/playlist/clear", { method: "DELETE" });
-            loadPlaylistFromServer();
+        clearPlaylistBtn.addEventListener("click", () => {
+            if (!confirmClearModal) {
+                if (!confirm("Êtes-vous sûr de vouloir vider la playlist ?")) return;
+                fetch("/playlist/clear", { method: "DELETE" }).then(() => loadPlaylistFromServer());
+                return;
+            }
+            const plNameEl = document.getElementById("current-playlist-name");
+            const plName = (plNameEl && plNameEl.textContent.trim()) ? plNameEl.textContent.trim() : "Playlist";
+            const countText = (Array.isArray(playlist) && playlist.length > 0)
+                ? ` (${playlist.length} titre${playlist.length > 1 ? "s" : ""})`
+                : "";
+            if (confirmClearMessage) {
+                confirmClearMessage.textContent = `Êtes-vous sûr de vouloir vider « ${plName} »${countText} ? Cette action est irréversible.`;
+            }
+            confirmClearModal.style.display = "flex";
+        });
+    }
+
+    if (cancelClearPlaylistBtn) {
+        cancelClearPlaylistBtn.addEventListener("click", closeConfirmClearModal);
+    }
+
+    if (confirmClearPlaylistBtn) {
+        confirmClearPlaylistBtn.addEventListener("click", async () => {
+            confirmClearPlaylistBtn.disabled = true;
+            try {
+                await fetch("/playlist/clear", { method: "DELETE" });
+                await loadPlaylistFromServer();
+            } finally {
+                confirmClearPlaylistBtn.disabled = false;
+                closeConfirmClearModal();
+            }
+        });
+    }
+
+    if (confirmClearModal) {
+        confirmClearModal.addEventListener("click", (event) => {
+            if (event.target === confirmClearModal) {
+                closeConfirmClearModal();
+            }
+        });
+        document.addEventListener("keydown", (event) => {
+            if (event.key === "Escape" && confirmClearModal.style.display === "flex") {
+                closeConfirmClearModal();
+            }
         });
     }
 

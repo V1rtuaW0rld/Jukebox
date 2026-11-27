@@ -1,0 +1,17 @@
+{
+    "name": "winjukebox-mobile",
+    "version": "1.0.0",
+    "description": "WinJukeBox Mobile Client",
+    "main": "index.js",
+    "scripts": {
+        "test": "echo \"Error: no test specified\" && exit 1"
+    },
+    "dependencies": {
+        "@capacitor/android": "^6.0.0",
+        "@capacitor/core": "^6.0.0"
+    },
+    "devDependencies": {
+        "@capacitor/assets": "^3.0.5",
+        "@capacitor/cli": "^6.0.0"
+    }
+}

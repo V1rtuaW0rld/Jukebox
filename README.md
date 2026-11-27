@@ -21,7 +21,7 @@ WinJukeBox propose quatre modes de recherche situés en haut à gauche :
 
 ---
 
-## 🏷️ Moteur de Taggage Intelligent (NOUVEAU)
+## 🏷️ Moteur de Tagging Intelligent
 
 Si vos fichiers manquent de noms, d'artistes ou de pochettes, WinJukeBox peut les identifier automatiquement.
 
