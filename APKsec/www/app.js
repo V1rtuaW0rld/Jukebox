@@ -2736,13 +2736,13 @@ function renderLibraryUI(playlists, force = false) {
     lastLibraryRenderSig = sig;
 
     const sortBtnStyle = (mode) => librarySortMode === mode
-        ? "background: #1db954; color: #000; border: 1px solid #1db954; font-weight: bold; padding: 6px 12px; border-radius: 20px; cursor: pointer; font-size: 0.8rem;"
-        : "background: #222; color: #ccc; border: 1px solid #333; padding: 6px 12px; border-radius: 20px; cursor: pointer; font-size: 0.8rem;";
+        ? "background: #1db954; color: #000; border: 1px solid #1db954; font-weight: bold; padding: 5px 9px; border-radius: 20px; cursor: pointer; font-size: 0.75rem; white-space: nowrap;"
+        : "background: #222; color: #ccc; border: 1px solid #333; padding: 5px 9px; border-radius: 20px; cursor: pointer; font-size: 0.75rem; white-space: nowrap;";
 
     const alphaLabel = (librarySortMode === 'alpha' && librarySortDir === 'desc') ? 'Z → A' : 'A → Z';
     const dateLabel = (librarySortMode === 'date' && librarySortDir === 'asc') ? '🕒 Anciennes' : '🕒 Récentes';
     const countLabel = (librarySortMode === 'count' && librarySortDir === 'asc') ? '🎵 Titres ↑' : '🎵 Titres ↓';
-    const playsLabel = (librarySortMode === 'plays' && librarySortDir === 'asc') ? '🔥 Moins jouées' : '🔥 Plus jouées';
+    const playsLabel = (librarySortMode === 'plays' && librarySortDir === 'asc') ? '🔥 Moins lues' : '🔥 Plus lues';
 
     let cardsHtml = '';
     if (sortedPlaylists.length > 0) {
@@ -2776,7 +2776,7 @@ function renderLibraryUI(playlists, force = false) {
                         <img src="icons/createplaylist.png" alt="Créer Playlist" class="btn-icon-large">
                     </button>
                 </div>
-                <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+                <div style="display: flex; align-items: center; gap: 5px; flex-wrap: nowrap; overflow-x: auto; max-width: 100%;">
                     <button type="button" onclick="setLibrarySort('alpha')" style="${sortBtnStyle('alpha')}">${alphaLabel}</button>
                     <button type="button" onclick="setLibrarySort('date')" style="${sortBtnStyle('date')}">${dateLabel}</button>
                     <button type="button" onclick="setLibrarySort('count')" style="${sortBtnStyle('count')}">${countLabel}</button>
