@@ -95,8 +95,14 @@ current_source = "none"  # "tracks", "folder_show", "album", "radio"
 current_mode = "playlist"   # playlist, album, folder
 active_scan_process = None  # Tracking du scan en cours
 
-def get_db_conn():
-    return db_config.connect_shared_db(DB_NAME, attach_local_queue=True, timeout=30)
+def get_db_conn(readonly: bool = False, configure_journal: bool = False):
+    return db_config.connect_shared_db(
+        DB_NAME,
+        attach_local_queue=True,
+        timeout=30,
+        readonly=readonly,
+        configure_journal=configure_journal,
+    )
 
 
 
@@ -157,7 +163,7 @@ import asyncio
 def init_db():
     """Initialise la base de données au démarrage (First Run Experience)."""
     try:
-        conn = get_db_conn()
+        conn = get_db_conn(readonly=False, configure_journal=True)
         c = conn.cursor()
         
         # 1. Table Tracks
@@ -213,9 +219,18 @@ def init_db():
                         track_id INTEGER NOT NULL,
                         position INTEGER NOT NULL,
                         FOREIGN KEY(playlist_id) REFERENCES saved_playlists_info(id) ON DELETE CASCADE)''')
+
+        # 4. Index de performance pour accélérer recherches et affichage d'albums
+        c.execute("CREATE INDEX IF NOT EXISTS idx_tracks_album_artist_full ON tracks(album, artist, full)")
+        c.execute("CREATE INDEX IF NOT EXISTS idx_tracks_full_artist_album ON tracks(full, artist, album)")
+        c.execute("CREATE INDEX IF NOT EXISTS idx_tracks_full_title ON tracks(full, title)")
+        c.execute("CREATE INDEX IF NOT EXISTS idx_saved_pl_content_pid ON saved_playlists_content(playlist_id, position)")
         
         conn.commit()
         conn.close()
+        db_config.invalidate_read_cache()
+        if db_config.is_network_path(DB_NAME):
+            db_config.get_read_db_path(DB_NAME, force=True)
         print(">>> DB INIT SUCCESS: Schema verified.")
     except Exception as e:
         print(f"!!! DB INIT FAILED: {e}")
@@ -268,7 +283,7 @@ def handle_previous(current_id):
     Supporte les IDs (int) pour Playlist/Album et les Paths (str) pour Folder.
     """
     global shuffle_mode, current_mode
-    conn = get_db_conn()
+    conn = get_db_conn(readonly=True)
     cur = conn.cursor()
     
     try:
@@ -337,7 +352,7 @@ def handle_previous(current_id):
 
 def handle_next(current_id):
     global shuffle_mode, current_mode
-    conn = get_db_conn()
+    conn = get_db_conn(readonly=True)
     cur = conn.cursor()
     
     try:
@@ -494,7 +509,7 @@ def read_index():
 # Moteur de recherche principal - Version "Full Only"
 @app.get("/search")
 def search_songs(q: str = "", mode: str = "title"):
-    conn = get_db_conn()
+    conn = get_db_conn(readonly=True)
     cur = conn.cursor()
     term = f"%{q}%"
     
@@ -566,7 +581,7 @@ def search_songs(q: str = "", mode: str = "title"):
 # On applique la même rigueur au déploiement de l'album
 @app.get("/album_tracks")
 def get_album_tracks(album: str, artist: str):
-    conn = get_db_conn()
+    conn = get_db_conn(readonly=True)
     cur = conn.cursor()
     # Ici aussi, on ne liste que les pistes 'full = 1' pour éviter les morceaux "fantômes"
     # sans tags au milieu d'un album propre.
@@ -665,7 +680,7 @@ def force_kill_mpv():
 @app.get("/play/{song_id}")
 def play_song(song_id: int, device: str = None):
     """Route principale de lecture unitaire (Recherche ou Explorateur)"""
-    conn = get_db_conn()
+    conn = get_db_conn(readonly=True)
     cur = conn.cursor()
     # On récupère le chemin pour MPV
     cur.execute("SELECT path FROM tracks WHERE id = ?", (song_id,))
@@ -720,7 +735,7 @@ def get_status():
     duration = read_mpv_property("duration") or 0
     paused = read_mpv_property("pause") or False
     
-    conn = get_db_conn()
+    conn = get_db_conn(readonly=True)
     cur = conn.cursor()
 
     track_info = None
@@ -814,7 +829,7 @@ async def play_album_now(data: dict): # data: dict est nécessaire pour FastAPI
     album = data.get('album')
     artist = data.get('artist')
 
-    conn = get_db_conn() 
+    conn = get_db_conn(readonly=True) 
     conn.row_factory = sqlite3.Row
     c = conn.cursor()
 
@@ -856,6 +871,7 @@ async def play_album_now(data: dict): # data: dict est nécessaire pour FastAPI
 def bump_playlist_library_version():
     global playlist_library_version
     playlist_library_version += 1
+    db_config.invalidate_read_cache()
 
 @app.get("/api/playlists/version")
 def get_playlist_library_version():
@@ -915,7 +931,7 @@ def add_to_playlist(track_id: int):
 
 @app.get("/playlist")
 def get_playlist():
-    conn = get_db_conn()
+    conn = get_db_conn(readonly=True)
     cur = conn.cursor()
 
     cur.execute("""
@@ -1052,7 +1068,7 @@ async def save_playlist(request: Request):
 @app.get("/api/playlists")
 def list_saved_playlists():
     """Renvoie la liste de toutes les playlists enregistrées."""
-    conn = get_db_conn()
+    conn = get_db_conn(readonly=True)
     c = conn.cursor()
     # On récupère le nom, la date, et on compte le nombre de morceaux au passage !
     c.execute("""
@@ -1078,7 +1094,7 @@ async def load_saved_playlist(data: dict):
     if not playlist_id:
         return {"error": "ID de playlist manquant"}
 
-    conn = get_db_conn()
+    conn = get_db_conn(readonly=True)
     c = conn.cursor()
     try:
         # 0. Récupérer le nom de la playlist pour la synchro
@@ -1194,7 +1210,7 @@ def remove_from_playlist(track_id: int):
 @app.post("/shuffle/enable")
 def enable_shuffle():
     global shuffle_mode
-    conn = get_db_conn()
+    conn = get_db_conn(readonly=True)
     cur = conn.cursor()
 
     # On récupère la playlist actuelle dans l'ordre
@@ -1225,7 +1241,7 @@ def enable_shuffle():
 @app.post("/shuffle/disable")
 def disable_shuffle():
     global shuffle_mode
-    conn = get_db_conn()
+    conn = get_db_conn(readonly=True)
     cur = conn.cursor()
     cur.execute("DELETE FROM local_q.shuffled_playlist")
     conn.commit()
@@ -1269,7 +1285,7 @@ def get_next(current_id: str = Query(None)):
             print(f"FOLDER NEXT : Passage de {idx_actuel} à {new_index}")
             
             # On vérifie en BDD si l'index suivant existe
-            conn = get_db_conn()
+            conn = get_db_conn(readonly=True)
             cur = conn.cursor()
             cur.execute("SELECT position FROM local_q.playlist_folder WHERE position = ?", (new_index,))
             exists = cur.fetchone()
@@ -1287,7 +1303,7 @@ def get_next(current_id: str = Query(None)):
     # --- CAS CLASSIQUE ---
     next_data = handle_next(target_id)
     if next_data and "id" in next_data:
-        conn = get_db_conn()
+        conn = get_db_conn(readonly=True)
         res = conn.execute("SELECT path FROM tracks WHERE id=?", (next_data["id"],)).fetchone()
         conn.close()
         if res:
@@ -1327,7 +1343,7 @@ def get_previous(current_id: str = Query(None)):
     print(">>> Passage par handle_previous classique")
     prev_data = handle_previous(target_id)
     if prev_data and "id" in prev_data:
-        conn = get_db_conn()
+        conn = get_db_conn(readonly=True)
         res = conn.execute("SELECT path FROM tracks WHERE id=?", (prev_data["id"],)).fetchone()
         conn.close()
         if res:
@@ -1338,7 +1354,7 @@ def get_previous(current_id: str = Query(None)):
 # VIDER la TABLE ALBUM (avant d'en charger un nouveau)
 @app.post("/api/clear_album_table")
 def clear_album_table():
-    conn = get_db_conn()
+    conn = get_db_conn(readonly=True)
     cur = conn.cursor()
     cur.execute("DELETE FROM local_q.playlist_album")
     conn.commit()
@@ -1348,7 +1364,7 @@ def clear_album_table():
 #récupérer les covers
 @app.get("/cover/{track_id}")
 async def get_cover(track_id: int):
-    conn = get_db_conn()
+    conn = get_db_conn(readonly=True)
     cursor = conn.cursor()
     # On récupère le chemin de la pochette pour ce morceau
     cursor.execute("SELECT cover_path FROM tracks WHERE id = ?", (track_id,))
@@ -1367,7 +1383,7 @@ async def get_cover(track_id: int):
 
 @app.get("/stream/track/{track_id}")
 async def stream_track(track_id: int):
-    conn = get_db_conn()
+    conn = get_db_conn(readonly=True)
     cursor = conn.cursor()
     cursor.execute("SELECT path FROM tracks WHERE id = ?", (track_id,))
     row = cursor.fetchone()
@@ -1378,7 +1394,7 @@ async def stream_track(track_id: int):
 
 @app.get("/stream/folder/{position}")
 async def stream_folder(position: int):
-    conn = get_db_conn()
+    conn = get_db_conn(readonly=True)
     cursor = conn.cursor()
     cursor.execute("SELECT path FROM local_q.playlist_folder WHERE position = ?", (position,))
     row = cursor.fetchone()
@@ -1403,7 +1419,7 @@ def get_current_playing():
 
     # --- 2. Lecture depuis la table TRACKS (playlist BDD) ---
     if current_source == "tracks" and current_playing_id is not None:
-        conn = get_db_conn()
+        conn = get_db_conn(readonly=True)
         cur = conn.cursor()
         cur.execute("""
             SELECT title, artist, album, cover_path
@@ -1428,7 +1444,7 @@ def get_current_playing():
 
     # --- 3. Lecture depuis FOLDER_SHOW (explorateur de dossiers) ---
     if current_source == "folder_show" and current_folder_index >= 0:
-        conn = get_db_conn()
+        conn = get_db_conn(readonly=True)
         cur = conn.cursor()
         cur.execute("""
             SELECT title, artist, album, cover_url
@@ -1473,7 +1489,7 @@ def browse_files(path: str = ""):
 
     items = []
     try:
-        conn = get_db_conn()
+        conn = get_db_conn(readonly=True)
         cur = conn.cursor()
 
         # 1. On récupère TOUS les morceaux qui ont un défaut (full != 1)
@@ -1562,7 +1578,7 @@ def play_folder_track_pos(position: int, device: str = None):
     global current_folder_index, current_source 
     print(f">>> FOLDER PLAY : Position {position}")
     
-    conn = get_db_conn()
+    conn = get_db_conn(readonly=True)
     cur = conn.cursor()
 
     try:
@@ -1610,7 +1626,7 @@ async def play_folder_now(data: dict):
     if not search_path.endswith("\\"):
         search_path += "\\"
 
-    conn = get_db_conn()
+    conn = get_db_conn(readonly=True)
     cur = conn.cursor()
 
     try:
@@ -1658,7 +1674,7 @@ def get_folder_ids(path: str):
     if not search_path.endswith("\\"):
         search_path += "\\"
 
-    conn = get_db_conn()
+    conn = get_db_conn(readonly=True)
     cur = conn.cursor()
     cur.execute("SELECT id FROM tracks WHERE path LIKE ? || '%' ORDER BY path ASC", (search_path,))
     ids = [row[0] for row in cur.fetchall()]
@@ -1750,7 +1766,7 @@ def universal_player(file_path, mode, identifier, device=None):
     # 2. RECHERCHE DES INFOS POUR LE RETOUR API (Header)
     track_info = {"title": "---", "artist": "---", "album": "---", "cover_path": ""}
     try:
-        conn = get_db_conn()
+        conn = get_db_conn(readonly=True)
         cur = conn.cursor()
         if mode == "folder":
             cur.execute("SELECT title, artist, album FROM local_q.playlist_folder WHERE position = ?", (identifier,))
@@ -1933,6 +1949,7 @@ async def run_reindex(request: Request):
             indexMusicinDB.run_scan()
         finally:
             db_config.release_scan_lock(DB_NAME)
+            db_config.invalidate_read_cache()
 
     ok_lock, lock_info = db_config.acquire_scan_lock("deep", DB_NAME)
     if not ok_lock:
@@ -2013,6 +2030,7 @@ async def run_fast_reindex(request: Request):
             fastReIndex.run_fast_scan()
         finally:
             db_config.release_scan_lock(DB_NAME)
+            db_config.invalidate_read_cache()
 
     ok_lock, lock_info = db_config.acquire_scan_lock("fast", DB_NAME)
     if not ok_lock:

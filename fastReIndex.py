@@ -128,7 +128,7 @@ def fast_scan_statut_full():
     # 1. INITIALISATION DU CHRONO ET CONNEXION
     start_time = time.time()
     
-    conn = db_config.connect_shared_db(DB_NAME, attach_local_queue=False, timeout=30)
+    conn = db_config.connect_shared_db(DB_NAME, attach_local_queue=False, timeout=30, configure_journal=True)
     c = conn.cursor()
 
     # 1.bis SÉCURITÉ NAS

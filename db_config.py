@@ -1,9 +1,11 @@
 import ctypes
 import json
 import os
+import shutil
 import socket
 import sqlite3
 import sys
+import threading
 import time
 from dotenv import load_dotenv
 
@@ -17,6 +19,25 @@ load_dotenv(ENV_PATH)
 
 LOCAL_QUEUE_DB = os.path.join(BASE_DIR, "local_queue.db")
 SCAN_LOCK_MAX_AGE_SECONDS = 6 * 3600  # 6 hours stale-lock safeguard
+
+_cache_lock = threading.Lock()
+_cache_paths = [
+    os.path.join(BASE_DIR, "local_cache_0.db"),
+    os.path.join(BASE_DIR, "local_cache_1.db"),
+]
+_active_cache_idx = -1
+_cached_source_path = ""
+_cached_source_mtime = 0.0
+_last_mtime_check = 0.0
+CACHE_CHECK_INTERVAL = 3.0
+
+
+def invalidate_read_cache():
+    """Force the next readonly DB access to refresh from the shared DB."""
+    global _cached_source_mtime, _last_mtime_check
+    with _cache_lock:
+        _cached_source_mtime = 0.0
+        _last_mtime_check = 0.0
 
 
 def is_network_path(path: str) -> bool:
@@ -55,20 +76,87 @@ def resolve_db_path(raw_path: str = None) -> str:
     return norm
 
 
-def connect_shared_db(db_path: str = None, attach_local_queue: bool = False, timeout: int = 30) -> sqlite3.Connection:
-    """Open SQLite connection with SMB-safe journal mode and optional local_q attachment."""
+def get_read_db_path(db_path: str = None, force: bool = False) -> str:
+    """Return a fast local SSD copy of a network DB, refreshed automatically when mtime changes."""
+    global _active_cache_idx, _cached_source_path, _cached_source_mtime, _last_mtime_check
     target = resolve_db_path(db_path)
+    if not is_network_path(target):
+        return target
+
+    with _cache_lock:
+        now = time.time()
+        if (
+            not force
+            and _active_cache_idx >= 0
+            and _cached_source_path == target
+            and (now - _last_mtime_check) < CACHE_CHECK_INTERVAL
+            and os.path.exists(_cache_paths[_active_cache_idx])
+        ):
+            return _cache_paths[_active_cache_idx]
+
+        try:
+            src_mtime = os.path.getmtime(target)
+        except OSError:
+            if _active_cache_idx >= 0 and os.path.exists(_cache_paths[_active_cache_idx]):
+                return _cache_paths[_active_cache_idx]
+            return target
+
+        _last_mtime_check = now
+        if (
+            not force
+            and _active_cache_idx >= 0
+            and _cached_source_path == target
+            and src_mtime == _cached_source_mtime
+            and os.path.exists(_cache_paths[_active_cache_idx])
+        ):
+            return _cache_paths[_active_cache_idx]
+
+        next_idx = 0 if _active_cache_idx != 0 else 1
+        for candidate_idx in (next_idx, 1 - next_idx):
+            dest = _cache_paths[candidate_idx]
+            try:
+                shutil.copy2(target, dest)
+                _active_cache_idx = candidate_idx
+                _cached_source_path = target
+                _cached_source_mtime = src_mtime
+                return dest
+            except PermissionError:
+                continue
+            except Exception as e:
+                print(f"⚠️ Erreur copie cache BDD locale: {e}")
+                break
+
+        if _active_cache_idx >= 0 and os.path.exists(_cache_paths[_active_cache_idx]):
+            return _cache_paths[_active_cache_idx]
+        return target
+
+
+def connect_shared_db(
+    db_path: str = None,
+    attach_local_queue: bool = False,
+    timeout: int = 30,
+    readonly: bool = False,
+    configure_journal: bool = False,
+) -> sqlite3.Connection:
+    """Open SQLite connection (using local SSD cache when readonly=True on network paths)."""
+    if readonly:
+        target = get_read_db_path(db_path)
+    else:
+        target = resolve_db_path(db_path)
+
     conn = sqlite3.connect(target, timeout=timeout)
     conn.execute(f"PRAGMA busy_timeout = {int(timeout * 1000)}")
-    if is_network_path(target):
-        conn.execute("PRAGMA journal_mode = DELETE")
-    else:
-        conn.execute("PRAGMA journal_mode = WAL")
+    if configure_journal:
+        if is_network_path(target):
+            conn.execute("PRAGMA journal_mode = DELETE")
+        else:
+            conn.execute("PRAGMA journal_mode = WAL")
     conn.execute("PRAGMA foreign_keys = ON")
 
     if attach_local_queue:
         conn.execute("ATTACH DATABASE ? AS local_q", (LOCAL_QUEUE_DB,))
-        conn.execute("PRAGMA local_q.journal_mode = WAL")
+        if configure_journal:
+            conn.execute("PRAGMA local_q.journal_mode = WAL")
     return conn
 
 
