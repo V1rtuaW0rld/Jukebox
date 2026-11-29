@@ -83,17 +83,26 @@ public class JukeBoxService extends MediaBrowserServiceCompat implements AudioMa
         super.onCreate();
         instance = this;
 
-        // Wifi Lock
+        // Wifi Lock (Low-Latency on Android 10+ for stable screen-off streaming)
         WifiManager wm = (WifiManager) getApplicationContext().getSystemService(Context.WIFI_SERVICE);
-        wifiLock = wm.createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "WinJukeBox:WifiLock");
-        wifiLock.acquire();
+        if (wm != null) {
+            int wifiMode = (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q)
+                    ? WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+                    : WifiManager.WIFI_MODE_FULL_HIGH_PERF;
+            wifiLock = wm.createWifiLock(wifiMode, "WinJukeBox:WifiLock");
+            wifiLock.setReferenceCounted(false);
+            wifiLock.acquire();
+        }
 
         // 1. Audio Manager & Focus
         audioManager = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
 
         // 2. Wake Lock (Cpu)
         PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
-        wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "WinJukeBox:AudioLock");
+        if (pm != null) {
+            wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "WinJukeBox:AudioLock");
+            wakeLock.setReferenceCounted(false);
+        }
 
         // 3. Media Session
         mediaSession = new MediaSessionCompat(this, TAG);
@@ -107,10 +116,13 @@ public class JukeBoxService extends MediaBrowserServiceCompat implements AudioMa
                                 PlaybackStateCompat.ACTION_PAUSE |
                                 PlaybackStateCompat.ACTION_PLAY_PAUSE |
                                 PlaybackStateCompat.ACTION_STOP |
-                                PlaybackStateCompat.ACTION_SEEK_TO);
+                                PlaybackStateCompat.ACTION_SEEK_TO |
+                                PlaybackStateCompat.ACTION_SKIP_TO_NEXT |
+                                PlaybackStateCompat.ACTION_SKIP_TO_PREVIOUS);
 
         mediaSession.setPlaybackState(stateBuilder.build());
         mediaSession.setCallback(new MediaSessionCallback());
+        mediaSession.setActive(true);
         setSessionToken(mediaSession.getSessionToken());
 
         // 4. Media Player
@@ -129,7 +141,19 @@ public class JukeBoxService extends MediaBrowserServiceCompat implements AudioMa
             String apiUrl = intent.getStringExtra("apiBaseUrl");
             String pUrl = intent.getStringExtra("playUrl");
             String tId = intent.getStringExtra("trackId");
-            
+            String mTitle = intent.getStringExtra("title");
+            String mArtist = intent.getStringExtra("artist");
+            String mAlbum = intent.getStringExtra("album");
+            String mCover = intent.getStringExtra("cover");
+
+            if (mTitle != null || mArtist != null) {
+                updateMetadata(
+                    mTitle != null ? mTitle : "WinJukeBox",
+                    mArtist != null ? mArtist : "",
+                    mAlbum != null ? mAlbum : "",
+                    mCover
+                );
+            }
             if (apiUrl != null) {
                 setServerUrl(apiUrl);
             }
@@ -149,7 +173,27 @@ public class JukeBoxService extends MediaBrowserServiceCompat implements AudioMa
 
     // State
     private boolean isPrepared = false;
+    private boolean isTransitioning = false;
+    private volatile boolean pausedByAudioFocus = false;
+    private volatile boolean lastKnownServerPaused = false;
     private long pendingSeekPos = -1;
+    private int retryCount = 0;
+    private AudioFocusRequest audioFocusRequest;
+
+    public boolean isPausedByAudioFocus() {
+        return pausedByAudioFocus;
+    }
+
+    private void ensureLocksHeld() {
+        try {
+            if (wakeLock != null && !wakeLock.isHeld()) {
+                wakeLock.acquire();
+            }
+            if (wifiLock != null && !wifiLock.isHeld()) {
+                wifiLock.acquire();
+            }
+        } catch (Exception ignored) {}
+    }
 
     private void initMediaPlayer() {
         mediaPlayer = new MediaPlayer();
@@ -162,20 +206,27 @@ public class JukeBoxService extends MediaBrowserServiceCompat implements AudioMa
 
         mediaPlayer.setOnPreparedListener(mp -> {
             isPrepared = true;
+            isTransitioning = false;
+            retryCount = 0;
+            ensureLocksHeld();
+            mp.setVolume(1.0f, 1.0f);
             mp.start();
             if (pendingSeekPos != -1) {
                 mp.seekTo((int) pendingSeekPos);
                 pendingSeekPos = -1;
             }
+            pushMediaMetadata();
             updatePlaybackState(PlaybackStateCompat.STATE_PLAYING);
             showNotification(true);
         });
 
         mediaPlayer.setOnCompletionListener(mp -> {
             isPrepared = false;
+            isTransitioning = true;
             mediaPlayer.reset(); // Crucial to prevent accidental repeat/resume
-            updatePlaybackState(PlaybackStateCompat.STATE_PAUSED);
-            showNotification(false);
+            ensureLocksHeld();
+            updatePlaybackState(PlaybackStateCompat.STATE_BUFFERING);
+            showNotification(true); // Keep foreground ongoing during track transition
             
             // Mark as finished to prevent watchdog from restarting it
             lastFinishedTrackId = currentServerTrackId;
@@ -189,6 +240,8 @@ public class JukeBoxService extends MediaBrowserServiceCompat implements AudioMa
                     try {
                         URL url = new URL(apiBaseUrl + "/next?current_id=" + currentServerTrackId);
                         HttpURLConnection conn = (HttpURLConnection) url.openConnection();
+                        conn.setConnectTimeout(4000);
+                        conn.setReadTimeout(4000);
                         conn.setRequestProperty("User-Agent", "WinJukeBoxAPK_jk_live_9f2e4b1a8c7d5e3f0b2a4c6e8d0f1a3c5b7e9d1f3a5c7e9b0d2f4a6c8e0d2f4");
                         conn.connect();
                         conn.getInputStream().close(); // Trigger the request
@@ -205,7 +258,28 @@ public class JukeBoxService extends MediaBrowserServiceCompat implements AudioMa
 
         mediaPlayer.setOnErrorListener((mp, what, extra) -> {
             isPrepared = false;
-            updatePlaybackState(PlaybackStateCompat.STATE_ERROR);
+            isTransitioning = true;
+            sendNativeLog("MediaPlayer Error what=" + what + " extra=" + extra + " (retry " + retryCount + ")");
+            try {
+                mp.reset();
+            } catch (Exception ignored) {}
+            if (retryCount < 3 && currentUrl != null && !currentUrl.isEmpty()) {
+                retryCount++;
+                updatePlaybackState(PlaybackStateCompat.STATE_BUFFERING);
+                showNotification(true);
+                final String retryUrl = currentUrl;
+                final String retryTrackId = currentServerTrackId;
+                new Handler(Looper.getMainLooper()).postDelayed(() -> {
+                    if (retryUrl.equals(currentUrl)) {
+                        lastPlayRequestTime = 0; // allow immediate retry
+                        playUrl(retryUrl, retryTrackId);
+                    }
+                }, 1500);
+            } else {
+                isTransitioning = false;
+                updatePlaybackState(PlaybackStateCompat.STATE_ERROR);
+                showNotification(false);
+            }
             return true; // Handled
         });
     }
@@ -227,6 +301,9 @@ public class JukeBoxService extends MediaBrowserServiceCompat implements AudioMa
 
     private void pollServer() {
         if (apiBaseUrl == null || apiBaseUrl.isEmpty()) return;
+        if (isTransitioning || (mediaPlayer != null && mediaPlayer.isPlaying())) {
+            ensureLocksHeld();
+        }
         
         try {
             URL url = new URL(apiBaseUrl + "/status");
@@ -254,6 +331,7 @@ public class JukeBoxService extends MediaBrowserServiceCompat implements AudioMa
     private void handleSyncResult(String result) {
         try {
             JSONObject status = new JSONObject(result);
+            lastKnownServerPaused = status.optBoolean("paused", false);
             if (!status.has("track") || status.isNull("track")) return;
             
             JSONObject track = status.getJSONObject("track");
@@ -281,13 +359,19 @@ public class JukeBoxService extends MediaBrowserServiceCompat implements AudioMa
                                      apiBaseUrl + (coverPath.startsWith("/") ? coverPath : "/" + coverPath);
                     
                     updateMetadata(title, artist, album, coverUrl);
-                    playUrl(streamUrl, newTrackId);
-                    
-                    double pos = status.optDouble("pos", 0);
-                    seekTo((long)(pos * 1000));
+                    if (!pausedByAudioFocus) {
+                        playUrl(streamUrl, newTrackId);
+                        double pos = status.optDouble("pos", 0);
+                        seekTo((long)(pos * 1000));
+                    } else {
+                        currentUrl = streamUrl;
+                    }
                 });
             } else if (newTrackId != null && newTrackId.equals(currentServerTrackId)) {
                 // WATCHDOG: If we are supposed to be playing but we stopped (error or end)
+                if (pausedByAudioFocus) {
+                    return; // Respect another app holding audio focus (YouTube, VLC, call...)
+                }
                 if (lastFinishedTrackId != null && lastFinishedTrackId.equals(newTrackId)) {
                     double serverPos = status.optDouble("pos", 0);
                     if (serverPos < 5.0) {
@@ -354,11 +438,16 @@ public class JukeBoxService extends MediaBrowserServiceCompat implements AudioMa
             
         sendNativeLog("PlayUrl (Native) -> " + trackId);
         lastPlayRequestTime = now;
+        if (trackId != null && !trackId.equals(currentServerTrackId)) {
+            retryCount = 0;
+        }
         currentUrl = url;
         if (trackId != null) {
             currentServerTrackId = trackId;
         }
         pendingSeekPos = -1; // Reset pending seek
+        isTransitioning = true;
+        pausedByAudioFocus = false;
 
         if (requestAudioFocus()) {
             try {
@@ -372,8 +461,7 @@ public class JukeBoxService extends MediaBrowserServiceCompat implements AudioMa
                 mediaPlayer.setDataSource(getApplicationContext(), Uri.parse(url), headers);
                 mediaPlayer.prepareAsync();
 
-                if (!wakeLock.isHeld())
-                    wakeLock.acquire();
+                ensureLocksHeld();
 
                 // Start Foreground Immediately to prevent killing
                 showNotification(true);
@@ -385,11 +473,12 @@ public class JukeBoxService extends MediaBrowserServiceCompat implements AudioMa
     }
 
     public void pause() {
+        isTransitioning = false;
         if (isPrepared && mediaPlayer.isPlaying()) {
             mediaPlayer.pause();
             updatePlaybackState(PlaybackStateCompat.STATE_PAUSED);
             showNotification(false);
-            if (wakeLock.isHeld())
+            if (wakeLock != null && wakeLock.isHeld())
                 wakeLock.release();
         }
     }
@@ -402,12 +491,17 @@ public class JukeBoxService extends MediaBrowserServiceCompat implements AudioMa
             return;
         }
 
-        if (requestAudioFocus() && isPrepared && !mediaPlayer.isPlaying()) {
-            mediaPlayer.start();
-            updatePlaybackState(PlaybackStateCompat.STATE_PLAYING);
-            showNotification(true);
-            if (!wakeLock.isHeld())
-                wakeLock.acquire();
+        pausedByAudioFocus = false;
+        if (requestAudioFocus()) {
+            if (isPrepared && !mediaPlayer.isPlaying()) {
+                mediaPlayer.setVolume(1.0f, 1.0f);
+                mediaPlayer.start();
+                updatePlaybackState(PlaybackStateCompat.STATE_PLAYING);
+                showNotification(true);
+                ensureLocksHeld();
+            } else if (!isPrepared && currentUrl != null && !currentUrl.isEmpty()) {
+                playUrl(currentUrl, currentServerTrackId);
+            }
         }
     }
 
@@ -441,22 +535,35 @@ public class JukeBoxService extends MediaBrowserServiceCompat implements AudioMa
         return mediaPlayer != null && mediaPlayer.isPlaying();
     }
 
+    private void pushMediaMetadata() {
+        if (mediaSession == null) return;
+        MediaMetadataCompat.Builder metaBuilder = new MediaMetadataCompat.Builder()
+                .putString(MediaMetadataCompat.METADATA_KEY_TITLE, currentTitle)
+                .putString(MediaMetadataCompat.METADATA_KEY_ARTIST, currentArtist)
+                .putString(MediaMetadataCompat.METADATA_KEY_ALBUM, currentAlbum);
+
+        if (isPrepared && mediaPlayer != null) {
+            long dur = mediaPlayer.getDuration();
+            if (dur > 0) {
+                metaBuilder.putLong(MediaMetadataCompat.METADATA_KEY_DURATION, dur);
+            }
+        }
+        if (currentCover != null) {
+            metaBuilder.putBitmap(MediaMetadataCompat.METADATA_KEY_ALBUM_ART, currentCover);
+        }
+        mediaSession.setMetadata(metaBuilder.build());
+    }
+
     public void updateMetadata(String title, String artist, String album, String coverUrl) {
         this.currentTitle = title;
         this.currentArtist = artist;
         this.currentAlbum = album;
 
-        MediaMetadataCompat.Builder metaBuilder = new MediaMetadataCompat.Builder()
-                .putString(MediaMetadataCompat.METADATA_KEY_TITLE, title)
-                .putString(MediaMetadataCompat.METADATA_KEY_ARTIST, artist)
-                .putString(MediaMetadataCompat.METADATA_KEY_ALBUM, album);
-
-        if (currentCover != null) {
-            metaBuilder.putBitmap(MediaMetadataCompat.METADATA_KEY_ALBUM_ART, currentCover);
+        if (mediaSession != null && !mediaSession.isActive()) {
+            mediaSession.setActive(true);
         }
-
-        mediaSession.setMetadata(metaBuilder.build());
-        showNotification(mediaPlayer.isPlaying());
+        pushMediaMetadata();
+        showNotification((mediaPlayer != null && mediaPlayer.isPlaying()) || isTransitioning);
 
         if (coverUrl != null && !coverUrl.isEmpty()) {
             new DownloadCoverTask().execute(coverUrl);
@@ -473,10 +580,17 @@ public class JukeBoxService extends MediaBrowserServiceCompat implements AudioMa
 
     private boolean requestAudioFocus() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            AudioFocusRequest request = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
-                    .setOnAudioFocusChangeListener(this)
-                    .build();
-            return audioManager.requestAudioFocus(request) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED;
+            if (audioFocusRequest == null) {
+                audioFocusRequest = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+                        .setAudioAttributes(
+                                new AudioAttributes.Builder()
+                                        .setUsage(AudioAttributes.USAGE_MEDIA)
+                                        .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                                        .build())
+                        .setOnAudioFocusChangeListener(this)
+                        .build();
+            }
+            return audioManager.requestAudioFocus(audioFocusRequest) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED;
         } else {
             return audioManager.requestAudioFocus(this, AudioManager.STREAM_MUSIC,
                     AudioManager.AUDIOFOCUS_GAIN) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED;
@@ -487,15 +601,31 @@ public class JukeBoxService extends MediaBrowserServiceCompat implements AudioMa
     public void onAudioFocusChange(int focusChange) {
         switch (focusChange) {
             case AudioManager.AUDIOFOCUS_LOSS:
+                // Autre appli (YouTube, VLC, Reel...) : pause locale uniquement, ne touche pas au serveur !
+                pausedByAudioFocus = true;
                 pause();
                 break;
             case AudioManager.AUDIOFOCUS_LOSS_TRANSIENT:
-                if (mediaPlayer.isPlaying())
-                    pause(); // Ducking logic could go here
+                // Appel / message vocal : pause locale uniquement, reprendra au GAIN
+                if (mediaPlayer != null && mediaPlayer.isPlaying()) {
+                    pausedByAudioFocus = true;
+                    pause();
+                }
+                break;
+            case AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK:
+                if (mediaPlayer != null && mediaPlayer.isPlaying())
+                    mediaPlayer.setVolume(0.20f, 0.20f);
                 break;
             case AudioManager.AUDIOFOCUS_GAIN:
-                if (!mediaPlayer.isPlaying())
-                    resume();
+                if (mediaPlayer != null) {
+                    mediaPlayer.setVolume(1.0f, 1.0f);
+                    if (pausedByAudioFocus) {
+                        pausedByAudioFocus = false;
+                        if (isPrepared && !mediaPlayer.isPlaying() && !lastKnownServerPaused) {
+                            resume();
+                        }
+                    }
+                }
                 break;
         }
     }
@@ -503,23 +633,85 @@ public class JukeBoxService extends MediaBrowserServiceCompat implements AudioMa
     private class MediaSessionCallback extends MediaSessionCompat.Callback {
         @Override
         public void onPlay() {
+            pausedByAudioFocus = false;
             resume();
+            if (lastKnownServerPaused) {
+                lastKnownServerPaused = false;
+                triggerServerAction("/pause");
+            }
         }
 
         @Override
         public void onPause() {
+            pausedByAudioFocus = false;
             pause();
+            if (!lastKnownServerPaused) {
+                lastKnownServerPaused = true;
+                triggerServerAction("/pause");
+            }
         }
 
         @Override
         public void onStop() {
+            pausedByAudioFocus = false;
             pause();
+            if (!lastKnownServerPaused) {
+                lastKnownServerPaused = true;
+                triggerServerAction("/pause");
+            }
         }
 
         @Override
         public void onSeekTo(long pos) {
             seekTo(pos);
         }
+
+        @Override
+        public void onSkipToNext() {
+            pausedByAudioFocus = false;
+            triggerServerNavigation("/next");
+        }
+
+        @Override
+        public void onSkipToPrevious() {
+            pausedByAudioFocus = false;
+            triggerServerNavigation("/previous");
+        }
+    }
+
+    private void triggerServerAction(String endpoint) {
+        if (apiBaseUrl == null || apiBaseUrl.isEmpty()) return;
+        new Thread(() -> {
+            try {
+                URL url = new URL(apiBaseUrl + endpoint);
+                HttpURLConnection conn = (HttpURLConnection) url.openConnection();
+                conn.setConnectTimeout(4000);
+                conn.setReadTimeout(4000);
+                conn.setRequestProperty("User-Agent", "WinJukeBoxAPK_jk_live_9f2e4b1a8c7d5e3f0b2a4c6e8d0f1a3c5b7e9d1f3a5c7e9b0d2f4a6c8e0d2f4");
+                conn.connect();
+                conn.getInputStream().close();
+            } catch (Exception e) {
+                e.printStackTrace();
+            }
+        }).start();
+    }
+
+    private void triggerServerNavigation(String endpoint) {
+        if (apiBaseUrl == null || apiBaseUrl.isEmpty()) return;
+        final String targetId = currentServerTrackId != null ? currentServerTrackId : "";
+        new Thread(() -> {
+            try {
+                URL url = new URL(apiBaseUrl + endpoint + "?current_id=" + targetId);
+                HttpURLConnection conn = (HttpURLConnection) url.openConnection();
+                conn.setConnectTimeout(4000);
+                conn.setReadTimeout(4000);
+                conn.setRequestProperty("User-Agent", "WinJukeBoxAPK_jk_live_9f2e4b1a8c7d5e3f0b2a4c6e8d0f1a3c5b7e9d1f3a5c7e9b0d2f4a6c8e0d2f4");
+                conn.connect();
+                conn.getInputStream().close();
+            } catch (Exception e) {
+                e.printStackTrace();
+            }
+        }).start();
     }
 
     private void createNotificationChannel() {
@@ -535,11 +727,12 @@ public class JukeBoxService extends MediaBrowserServiceCompat implements AudioMa
     }
 
     private void showNotification(boolean isPlaying) {
+        if (mediaSession != null && !mediaSession.isActive()) {
+            mediaSession.setActive(true);
+        }
         Notification notification = buildNotification(isPlaying);
         startForeground(NOTIFICATION_ID, notification);
-        if (!isPlaying) {
-            // We notify to update actions (Pause -> Play),
-            // but we STAY in foreground to survive song transitions.
+        if (notificationManager != null) {
             notificationManager.notify(NOTIFICATION_ID, notification);
         }
     }
@@ -551,8 +744,9 @@ public class JukeBoxService extends MediaBrowserServiceCompat implements AudioMa
         builder.setContentTitle(currentTitle)
                 .setContentText(currentArtist)
                 .setSubText(currentAlbum)
-                .setSmallIcon(R.mipmap.ic_launcher)
+                .setSmallIcon(android.R.drawable.ic_media_play)
                 .setLargeIcon(currentCover)
+                .setCategory(NotificationCompat.CATEGORY_TRANSPORT)
                 .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
                 .setOngoing(isPlaying)
                 .setOnlyAlertOnce(true);

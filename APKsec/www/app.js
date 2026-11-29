@@ -969,6 +969,9 @@ function toggleLocalAudio() {
     if (isLocalAudioEnabled) {
         apkLog("Smartphone mode ACTIF - En attente de musique...");
         currentLocalTrackId = null;
+        if (typeof Capacitor !== 'undefined' && Capacitor.Plugins && Capacitor.Plugins.JukeBox && Capacitor.Plugins.JukeBox.requestBatteryExemption) {
+            Capacitor.Plugins.JukeBox.requestBatteryExemption().catch(e => apkLog("Battery check: " + e.message));
+        }
         if (audio && audio.src) {
             audio.play().catch(e => apkLog("Erreur Play (Legacy): " + e.message));
         }
@@ -1841,7 +1844,7 @@ async function updateStatus() {
                 apkLog("Synchro : Pause forcée");
                 if (JukeBox) await JukeBox.pause();
                 else if (fallbackAudio) fallbackAudio.pause();
-            } else if (!serverPaused && !isNativePlaying && streamUrl) {
+            } else if (!serverPaused && !isNativePlaying && streamUrl && !nativeState.pausedByFocus) {
                 // ANTI-HICCUP: Don't force resume if we are near the end of the song
                 // Correction : duration est à la racine de data, pas dans data.track
                 const duration = data.duration || 0;
