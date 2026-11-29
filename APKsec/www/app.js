@@ -228,6 +228,7 @@ let infiniteScrollObserver = null;
  * ---------------------------------------------------------
  */
 let currentSearchMode = 'artist';
+let searchRequestSeq = 0;
 
 async function switchMode(newMode) {
     const input = document.getElementById("searchInput");
@@ -310,11 +311,15 @@ async function doSearch() {
         }
 
         // --- B. MODES MUSIQUE : RECHERCHE SERVEUR ---
-        const url = `${API_BASE_URL}/search?q=${encodeURIComponent(query)}&mode=${currentSearchMode}`;
+        const reqId = ++searchRequestSeq;
+        const reqMode = currentSearchMode;
+        const url = `${API_BASE_URL}/search?q=${encodeURIComponent(query)}&mode=${reqMode}`;
         const response = await fetch(url);
+        if (reqId !== searchRequestSeq || reqMode !== currentSearchMode) return;
 
         if (!response.ok) throw new Error("Erreur serveur");
         const data = await response.json();
+        if (reqId !== searchRequestSeq || reqMode !== currentSearchMode) return;
 
         list.innerHTML = "";
 
@@ -2231,16 +2236,6 @@ function initPlaylistPanel() {
     // --- 2. Fonctions de chargement initial ---
     loadPlaylistFromServer();
     refreshShuffleStatus();
-
-    // --- 3. LE FIX : Lancement automatique du mode Artiste avec délai ---
-    // On attend que le navigateur ait fini de traiter les fonctions ci-dessus
-    setTimeout(() => {
-        console.log("Démarrage auto : Simulation clic Artiste");
-        const artistBtn = document.querySelector('.nav-mode-btn[data-mode="artist"]');
-        if (artistBtn) {
-            artistBtn.click(); // Cela va lancer switchMode ET doSearch proprement
-        }
-    }, 500); // 500ms pour laisser le temps à la base de données/DOM d'être prêts
 }
 
 
@@ -3503,7 +3498,7 @@ window.addEventListener("load", () => {
         })
         .catch(err => console.error("Erreur récup status fast scan:", err));
 
-    switchMode('title');
+    switchMode('artist');
 });
 
 /**

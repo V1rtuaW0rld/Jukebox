@@ -1377,7 +1377,10 @@ async def get_cover(track_id: int):
             return FileResponse(cover_path)
     
     # Si pas d'image, on envoie une image par défaut
-    return FileResponse("static/default_cover.png")
+    default_cover = os.path.join(STATIC_PATH, "default_cover.png")
+    if os.path.exists(default_cover):
+        return FileResponse(default_cover)
+    raise HTTPException(status_code=404, detail="Cover not found")
 
 # --- STREAMING AUDIO POUR LE NAVIGATEUR (RELAY) ---
 
