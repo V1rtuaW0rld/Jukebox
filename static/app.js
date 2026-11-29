@@ -1404,6 +1404,10 @@ async function updateStatus() {
                 }
             }
         }
+        const saveMixBtn = document.getElementById('saveMixBtn');
+        if (saveMixBtn) {
+            saveMixBtn.style.display = data.is_temporary_playlist ? 'inline-flex' : 'none';
+        }
 
         // --- 7. SYNCHRO BIBLIOTHÈQUE ---
         const libraryMarker = document.getElementById('library-marker');
@@ -2045,52 +2049,62 @@ async function updateLibraryUI() {
     }
 }
 
+let librarySortMode = localStorage.getItem('librarySortMode') || 'alpha';
+let librarySortDir = localStorage.getItem('librarySortDir') || (librarySortMode === 'alpha' ? 'asc' : 'desc');
+let lastLibraryPlaylists = [];
+let lastLibraryRenderSig = '';
+
+function sortPlaylists(playlists) {
+    const list = Array.isArray(playlists) ? [...playlists] : [];
+    const mult = librarySortDir === 'asc' ? 1 : -1;
+    if (librarySortMode === 'date') {
+        return list.sort((a, b) => {
+            const cmp = (a.date || '').localeCompare(b.date || '') || ((a.id || 0) - (b.id || 0));
+            return cmp * mult;
+        });
+    }
+    if (librarySortMode === 'count') {
+        return list.sort((a, b) => {
+            const diff = (a.count || 0) - (b.count || 0);
+            if (diff !== 0) return diff * mult;
+            return (a.name || '').localeCompare(b.name || '', 'fr', { sensitivity: 'base', numeric: true });
+        });
+    }
+    if (librarySortMode === 'plays') {
+        return list.sort((a, b) => {
+            const diff = (a.play_count || 0) - (b.play_count || 0);
+            if (diff !== 0) return diff * mult;
+            return (a.name || '').localeCompare(b.name || '', 'fr', { sensitivity: 'base', numeric: true });
+        });
+    }
+    return list.sort((a, b) => (a.name || '').localeCompare(b.name || '', 'fr', { sensitivity: 'base', numeric: true }) * mult);
+}
+
+function setLibrarySort(mode) {
+    if (mode === librarySortMode) {
+        librarySortDir = librarySortDir === 'asc' ? 'desc' : 'asc';
+    } else {
+        librarySortMode = mode;
+        librarySortDir = mode === 'alpha' ? 'asc' : 'desc';
+    }
+    localStorage.setItem('librarySortMode', librarySortMode);
+    localStorage.setItem('librarySortDir', librarySortDir);
+    renderLibraryUI(lastLibraryPlaylists, true);
+}
+window.setLibrarySort = setLibrarySort;
+
 // 3. AFFICHER LA BIBLIOTHÈQUE (Panneau central)
 async function showLibrary() {
     try {
         const response = await fetch('/api/playlists');
         const data = await response.json();
         const mainContainer = document.getElementById('songList');
+        if (!mainContainer) return;
 
         // 🔥 AJOUT ICI
         mainContainer.dataset.view = "library";
-
-        let html = `
-
-    <div style="padding: 20px;">
-        <div style="display: flex; align-items: center; gap: 15px; margin-bottom: 20px;">
-            <div class="header-btn-pill" style="cursor: default;">
-                <img src="/static/icons/playlists.png" alt="Bibliothèques" class="btn-icon-large">
-            </div>
-            
-            <button onclick="createNewPlaylist(event)" title="Nouvelle Playlist" class="header-btn-pill">
-                <img src="/static/icons/createplaylist.png" alt="Créer Playlist" class="btn-icon-large">
-            </button>
-        </div>
-        <div style="display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 20px;">
-`;
-
-        if (data.playlists && data.playlists.length > 0) {
-            data.playlists.forEach(pl => {
-                html += `
-                    <div class="playlist-card" style="background: #181818; padding: 20px; border-radius: 10px; border: 1px solid #333; text-align: left;">
-                        <h3 style="margin: 0 0 10px 0; color: #1db954; cursor: pointer; border-bottom: 1px dashed rgba(29, 185, 84, 0.3);" 
-                            title="Cliquez pour renommer"
-                            onclick="startRenamePlaylist(${pl.id}, '${pl.name.replace(/'/g, "\\'")}', this)">${pl.name}</h3>
-                        <p style="color: #aaa; font-size: 0.9rem; margin-bottom: 15px;">${pl.count} morceaux</p>
-                        <div style="display: flex; gap: 10px;">
-                           <button onclick="loadSavedPlaylist(${pl.id}, '${pl.name.replace(/'/g, "\\'")}')" style="background: #1db954; border: none; padding: 5px 10px; border-radius: 4px; cursor: pointer;"><img src="/static/icons/load.png" style="height:16px; vertical-align:middle;"></button>
-                           <button onclick="deleteSavedPlaylist(${pl.id})" style="background: transparent; border: 1px solid #ff4444; color: #ff4444; padding: 5px 10px; border-radius: 4px; cursor: pointer;"><img src="/static/icons/close.png" style="height:16px; vertical-align:middle;"></button>
-                        </div>
-                    </div>
-                `;
-            });
-        } else {
-            html += `<p style="color: gray;">Aucune playlist sauvegardée.</p>`;
-        }
-
-        html += `</div></div>`;
-        mainContainer.innerHTML = html;
+        lastLibraryPlaylists = data.playlists || [];
+        renderLibraryUI(lastLibraryPlaylists, true);
     } catch (err) {
         console.error("Erreur bibliothèque:", err);
     }
@@ -2120,6 +2134,8 @@ async function loadSavedPlaylist(id, name) {
         const nameElement = document.getElementById('current-playlist-name');
         if (nameElement) nameElement.innerText = name;
         localStorage.setItem('currentPlaylistName', name);
+        const saveMixBtn = document.getElementById('saveMixBtn');
+        if (saveMixBtn) saveMixBtn.style.display = 'none';
 
         // --- Rechargement de la playlist depuis le serveur ---
         if (typeof loadPlaylistFromServer === 'function') {
@@ -2249,7 +2265,81 @@ async function confirmRenamePlaylist(id, inputElement) {
     }
 }
 
-function renderLibraryUI(playlists) {
+function showJukeboxToast(message) {
+    let toast = document.getElementById('jukeboxToast');
+    if (!toast) {
+        toast = document.createElement('div');
+        toast.id = 'jukeboxToast';
+        toast.style.cssText = 'position:fixed;bottom:24px;left:50%;transform:translateX(-50%);background:#1db954;color:#000;font-weight:bold;padding:10px 18px;border-radius:24px;z-index:12000;box-shadow:0 4px 16px rgba(0,0,0,0.45);font-size:0.9rem;transition:opacity 0.25s;';
+        document.body.appendChild(toast);
+    }
+    toast.textContent = message;
+    toast.style.opacity = '1';
+    clearTimeout(toast._hideTimer);
+    toast._hideTimer = setTimeout(() => { toast.style.opacity = '0'; }, 2400);
+}
+
+async function appendSavedPlaylist(id, name) {
+    try {
+        const response = await fetch('/api/playlists/append', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ id: id })
+        });
+        const data = await response.json();
+        if (!response.ok || data.error) {
+            alert("Erreur : " + (data.error || "Impossible d'ajouter la playlist."));
+            return;
+        }
+        const nameElement = document.getElementById('current-playlist-name');
+        if (nameElement && data.playlist_name) nameElement.innerText = data.playlist_name;
+        if (data.playlist_name) localStorage.setItem('currentPlaylistName', data.playlist_name);
+
+        const saveMixBtn = document.getElementById('saveMixBtn');
+        if (saveMixBtn) saveMixBtn.style.display = 'inline-flex';
+
+        if (typeof loadPlaylistFromServer === 'function') {
+            await loadPlaylistFromServer();
+        }
+        showJukeboxToast(`➕ "${name}" ajoutée (${data.added || 0} titres)`);
+    } catch (err) {
+        console.error("Erreur ajout playlist:", err);
+    }
+}
+window.appendSavedPlaylist = appendSavedPlaylist;
+
+async function saveTemporaryMix(event) {
+    if (event) event.stopPropagation();
+    const nameElement = document.getElementById('current-playlist-name');
+    const currentText = nameElement ? nameElement.innerText.trim() : '';
+    const defaultName = currentText.replace(/^Mix\s*:\s*/i, '') || 'Mon Mix';
+    const newName = prompt('Nom de la nouvelle playlist pour sauvegarder ce mix :', defaultName);
+    if (!newName || !newName.trim()) return;
+
+    try {
+        const response = await fetch('/api/playlists/save', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ name: newName.trim(), activate: true })
+        });
+        const data = await response.json();
+        if (!response.ok || data.error) {
+            alert('Erreur : ' + (data.error || 'Impossible de sauvegarder le mix.'));
+            return;
+        }
+        if (nameElement) nameElement.innerText = newName.trim();
+        localStorage.setItem('currentPlaylistName', newName.trim());
+        const saveMixBtn = document.getElementById('saveMixBtn');
+        if (saveMixBtn) saveMixBtn.style.display = 'none';
+        if (typeof updateLibraryUI === 'function') updateLibraryUI();
+        showJukeboxToast(`💾 "${newName.trim()}" sauvegardée`);
+    } catch (err) {
+        console.error('Erreur sauvegarde mix:', err);
+    }
+}
+window.saveTemporaryMix = saveTemporaryMix;
+
+function renderLibraryUI(playlists, force = false) {
     const mainContainer = document.getElementById('songList');
     if (!mainContainer) return;
 
@@ -2260,26 +2350,78 @@ function renderLibraryUI(playlists) {
         return;
     }
 
+    // Ne pas interrompre un renommage en cours lors d'un poll /status
+    if (!force && mainContainer.querySelector('.playlist-card input')) {
+        return;
+    }
+
+    const prevById = new Map(lastLibraryPlaylists.map(p => [p.id, p]));
+    lastLibraryPlaylists = Array.isArray(playlists)
+        ? playlists.map(p => {
+            const prev = prevById.get(p.id);
+            return {
+                ...p,
+                date: p.date || (prev && prev.date) || '',
+                play_count: p.play_count !== undefined ? p.play_count : ((prev && prev.play_count) || 0)
+            };
+        })
+        : [];
+    const sortedPlaylists = sortPlaylists(lastLibraryPlaylists);
+
+    const sig = `${librarySortMode}:${librarySortDir}|` + sortedPlaylists.map(p => `${p.id}:${p.name}:${p.count}:${p.play_count || 0}`).join(',');
+    if (!force && sig === lastLibraryRenderSig && document.getElementById('library-marker')) {
+        return;
+    }
+    lastLibraryRenderSig = sig;
+
+    const sortBtnStyle = (mode) => librarySortMode === mode
+        ? "background: #1db954; color: #000; border: 1px solid #1db954; font-weight: bold; padding: 6px 12px; border-radius: 20px; cursor: pointer; font-size: 0.8rem;"
+        : "background: #222; color: #ccc; border: 1px solid #333; padding: 6px 12px; border-radius: 20px; cursor: pointer; font-size: 0.8rem;";
+
+    const alphaLabel = (librarySortMode === 'alpha' && librarySortDir === 'desc') ? 'Z → A' : 'A → Z';
+    const dateLabel = (librarySortMode === 'date' && librarySortDir === 'asc') ? '🕒 Anciennes' : '🕒 Récentes';
+    const countLabel = (librarySortMode === 'count' && librarySortDir === 'asc') ? '🎵 Titres ↑' : '🎵 Titres ↓';
+    const playsLabel = (librarySortMode === 'plays' && librarySortDir === 'asc') ? '🔥 Moins jouées' : '🔥 Plus jouées';
+
     let cardsHtml = '';
-    playlists.forEach(pl => {
-        const safeName = pl.name.replace(/'/g, "\\'");
-        cardsHtml += `
-            <div class="playlist-card" style="background: #181818; padding: 20px; border-radius: 10px; border: 1px solid #333;">
-                <h3 style="margin: 0 0 10px 0; color: #1db954;">${pl.name}</h3>
-                <p style="color: #aaa; font-size: 0.9rem; margin-bottom: 15px;">${pl.count} morceaux</p>
-                <div style="display: flex; gap: 10px;">
-                   <button onclick="loadSavedPlaylist(${pl.id}, '${safeName}')" class="btn-action-green">
-                        <img src="/static/icons/load.png" style="height:16px;">
-                   </button>
-                   <button onclick="deleteSavedPlaylist(${pl.id})" class="btn-action-red">
-                        <img src="/static/icons/close.png" style="height:16px;">
-                   </button>
-                </div>
-            </div>`;
-    });
+    if (sortedPlaylists.length > 0) {
+        sortedPlaylists.forEach(pl => {
+            const safeName = (pl.name || "").replace(/\\/g, "\\\\").replace(/'/g, "\\'").replace(/"/g, "&quot;");
+            cardsHtml += `
+                <div class="playlist-card" style="background: #181818; padding: 20px; border-radius: 10px; border: 1px solid #333; text-align: left;">
+                    <h3 style="margin: 0 0 10px 0; color: #1db954; cursor: pointer; border-bottom: 1px dashed rgba(29, 185, 84, 0.3);"
+                        title="Cliquez pour renommer"
+                        onclick="startRenamePlaylist(${pl.id}, '${safeName}', this)">${pl.name}</h3>
+                    <p style="color: #aaa; font-size: 0.9rem; margin-bottom: 15px;">${pl.count} morceaux</p>
+                    <div style="display: flex; gap: 10px;">
+                       <button onclick="loadSavedPlaylist(${pl.id}, '${safeName}')" title="Charger (remplace la playlist en cours)" style="background: #1db954; border: none; padding: 5px 10px; border-radius: 4px; cursor: pointer;"><img src="/static/icons/load.png" style="height:16px; vertical-align:middle;"></button>
+                       <button onclick="appendSavedPlaylist(${pl.id}, '${safeName}')" title="Ajouter à la playlist en cours (mix temporaire)" style="background: #2b2b2b; border: 1px solid #1db954; color: #1db954; font-weight: bold; font-size: 1.05rem; line-height: 1; padding: 4px 10px; border-radius: 4px; cursor: pointer;">+</button>
+                       <button onclick="deleteSavedPlaylist(${pl.id})" title="Supprimer la playlist" style="background: transparent; border: 1px solid #ff4444; color: #ff4444; padding: 5px 10px; border-radius: 4px; cursor: pointer;"><img src="/static/icons/close.png" style="height:16px; vertical-align:middle;"></button>
+                    </div>
+                </div>`;
+        });
+    } else {
+        cardsHtml = `<p style="color: gray;">Aucune playlist sauvegardée.</p>`;
+    }
 
     mainContainer.innerHTML = `
         <div id="library-marker" style="padding: 20px;">
+            <div style="display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 15px; margin-bottom: 20px;">
+                <div style="display: flex; align-items: center; gap: 15px;">
+                    <div class="header-btn-pill" style="cursor: default;">
+                        <img src="/static/icons/playlists.png" alt="Bibliothèques" class="btn-icon-large">
+                    </div>
+                    <button onclick="createNewPlaylist(event)" title="Nouvelle Playlist" class="header-btn-pill">
+                        <img src="/static/icons/createplaylist.png" alt="Créer Playlist" class="btn-icon-large">
+                    </button>
+                </div>
+                <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+                    <button type="button" onclick="setLibrarySort('alpha')" style="${sortBtnStyle('alpha')}">${alphaLabel}</button>
+                    <button type="button" onclick="setLibrarySort('date')" style="${sortBtnStyle('date')}">${dateLabel}</button>
+                    <button type="button" onclick="setLibrarySort('count')" style="${sortBtnStyle('count')}">${countLabel}</button>
+                    <button type="button" onclick="setLibrarySort('plays')" style="${sortBtnStyle('plays')}">${playsLabel}</button>
+                </div>
+            </div>
             <div style="display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 20px;">
                 ${cardsHtml}
             </div>

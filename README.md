@@ -37,10 +37,34 @@ Si vos fichiers manquent de noms, d'artistes ou de pochettes, WinJukeBox peut le
 ## 🎧 Lecture et Playlist
 
 - **Lecture Immédiate** : Cliquez sur le bouton ▶ d'un morceau ou d'un album.
+- **Navigation directe sur le morceau en cours** : La barre d'avancement verte affichée directement sur la ligne du morceau en cours de lecture est interactive — cliquez ou glissez (souris ou tactile) pour vous déplacer instantanément dans le titre.
 - **File d'attente** : Utilisez le bouton ➕ pour ajouter des morceaux à votre playlist actuelle.
-- **Panneau Playlist** : Cliquez sur l'icône liste en haut à droite pour gérer votre file d'attente (réorganiser, supprimer, vider).
+- **Panneau Playlist** : Cliquez sur l'icône liste en haut à droite pour gérer votre file d'attente (réorganiser, supprimer, vider avec modale de confirmation).
 - **Sortie Audio** : Cliquez sur 🔊 dans le header pour choisir sur quel périphérique du serveur le son doit sortir.
-- **Lecture Locale** : Cliquez sur l'icône 📱 pour streamer la musique directement sur l'appareil avec lequel vous naviguez (téléphone, tablette, autre PC).
+- **Lecture Locale** : Cliquez sur l'icône 📱 pour streamer la musique directement sur l'appareil avec lequel vous naviguez (téléphone, tablette, autre PC / APK Android).
+
+---
+
+## 📚 Bibliothèques, Tri et Playlists Multiples
+
+- **Tri réversible (4 critères)** : Triez vos playlists en un clic (et inversez le sens au second clic) par :
+  - `A → Z` ⇄ `Z → A`
+  - `🕒 Récentes` ⇄ `🕒 Anciennes`
+  - `🎵 Titres ↓` ⇄ `🎵 Titres ↑`
+  - `🔥 Plus jouées` ⇄ `🔥 Moins jouées` (compteur interne invisible incrémenté à chaque chargement ou ajout).
+- **Chargement multiple (`+` Mix temporaire)** : Sur chaque carte de playlist, le bouton **`+`** (entre Charger et Supprimer) ajoute ses morceaux à la suite de la file en cours et passe en **mode mix temporaire verrouillé** (`Mix : ...`). Vos playlists d'origine sont protégées : les ajouts, suppressions ou vidages ne touchent alors que la file temporaire.
+- **Sauvegarder le mix (💾)** : En mode mix temporaire, un bouton disquette apparaît à côté du titre dans le volet playlist pour enregistrer ce cumul en une nouvelle playlist si vous souhaitez le conserver.
+
+---
+
+## 🌐 Déport Intelligent & Base de Données Partagée (Multi-PC / NAS)
+
+Si vous utilisez WinJukeBox sur plusieurs ordinateurs tout en ne gérant qu'une seule bibliothèque musicale :
+
+- **Base centralisée (`DB_PATH`)** : Dans ⚙️ Paramètres, renseignez **Database Path** avec le chemin de votre base partagée sur NAS/réseau (UNC `\\192.168.x.x\...` ou lecteur réseau mappé).
+- **File de lecture isolée par poste (`local_queue.db`)** : Chaque PC conserve sa propre file d'attente locale, son album/dossier en cours et son mode aléatoire sans interférer avec les autres appareils.
+- **Cache de lecture local sur SSD** : Sur chemin réseau, WinJukeBox maintient un double cache local alternant (`local_cache_0.db` / `local_cache_1.db`) mis à jour en arrière-plan dès qu'une modification distante est détectée — garantissant des recherches et ouvertures d'albums quasi instantanées même en Wi-Fi.
+- **Sécurité réseau** : Gestion automatique du mode SQLite compatible partage SMB et verrou partagé (`jukebox_scan.lock`) empêchant deux indexations simultanées depuis deux postes.
 
 ---
 

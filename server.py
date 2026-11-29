@@ -10,6 +10,7 @@ import time
 import random
 import ctypes
 import asyncio
+import threading
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
@@ -84,6 +85,7 @@ current_playing_id = None
 DEVICE_ID = "auto"
 current_volume = 70
 current_playlist_name = "Playlist"
+is_temporary_playlist = False
 current_mpv_process = None # Référence au process MPV
 playlist_library_version = 0
 playlist_active_version = 0
@@ -211,7 +213,12 @@ def init_db():
         c.execute('''CREATE TABLE IF NOT EXISTS saved_playlists_info 
                      (id INTEGER PRIMARY KEY AUTOINCREMENT, 
                       name TEXT UNIQUE NOT NULL, 
-                      created_at DATETIME DEFAULT CURRENT_TIMESTAMP)''')
+                      created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+                      play_count INTEGER DEFAULT 0)''')
+        c.execute("PRAGMA table_info(saved_playlists_info)")
+        existing_cols = {row[1] for row in c.fetchall()}
+        if "play_count" not in existing_cols:
+            c.execute("ALTER TABLE saved_playlists_info ADD COLUMN play_count INTEGER DEFAULT 0")
 
         c.execute('''CREATE TABLE IF NOT EXISTS saved_playlists_content (
                         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -786,13 +793,16 @@ def get_status():
 
     # 3. RÉCUPÉRATION DES PLAYLISTS
     cur.execute("""
-        SELECT info.id, info.name, COUNT(content.id)
+        SELECT info.id, info.name, COUNT(content.id), info.created_at, COALESCE(info.play_count, 0)
         FROM saved_playlists_info info
         LEFT JOIN saved_playlists_content content ON info.id = content.playlist_id
         GROUP BY info.id
         ORDER BY info.created_at DESC
     """)
-    playlists_data = [{"id": r[0], "name": r[1], "count": r[2]} for r in cur.fetchall()]
+    playlists_data = [
+        {"id": r[0], "name": r[1], "count": r[2], "date": r[3], "play_count": r[4]}
+        for r in cur.fetchall()
+    ]
     conn.close()
 
     # --- LE FLAG DE BUG (Juste avant le return pour que ça s'affiche !) ---
@@ -816,6 +826,7 @@ def get_status():
         "track": track_info,
         "volume": current_volume,
         "playlist_name": current_playlist_name,
+        "is_temporary_playlist": is_temporary_playlist,
         "library": playlists_data,
         "shuffle": shuffle_mode,
         "scan": scan_info
@@ -896,7 +907,7 @@ def get_playlist_active_version():
 # --- PLAYLIST ---
 @app.post("/playlist/add/{track_id}")
 def add_to_playlist(track_id: int):
-    global current_playlist_name
+    global current_playlist_name, is_temporary_playlist
     conn = get_db_conn()
     cur = conn.cursor()
 
@@ -907,15 +918,16 @@ def add_to_playlist(track_id: int):
     # Insérer dans la playlist active
     cur.execute("INSERT INTO local_q.playlist (track_id, position) VALUES (?, ?)", (track_id, pos))
 
-    # 🔥 AJOUT : si une playlist est active, on insère aussi dans saved_playlists_content
-    cur.execute("SELECT id FROM saved_playlists_info WHERE name = ?", (current_playlist_name,))
-    row = cur.fetchone()
-    if row:
-        playlist_id = row[0]
-        cur.execute("""
-            INSERT INTO saved_playlists_content (playlist_id, track_id, position)
-            VALUES (?, ?, ?)
-        """, (playlist_id, track_id, pos))
+    # 🔥 AJOUT : si une playlist est active (et non verrouillée en mix temporaire), on insère aussi dans saved_playlists_content
+    if not is_temporary_playlist:
+        cur.execute("SELECT id FROM saved_playlists_info WHERE name = ?", (current_playlist_name,))
+        row = cur.fetchone()
+        if row:
+            playlist_id = row[0]
+            cur.execute("""
+                INSERT INTO saved_playlists_content (playlist_id, track_id, position)
+                VALUES (?, ?, ?)
+            """, (playlist_id, track_id, pos))
 
     conn.commit()
     conn.close()
@@ -949,16 +961,16 @@ def get_playlist():
 # --- VIDER la PLAYLIST ---
 @app.delete("/playlist/clear")
 def clear_playlist():
-    global current_playlist_name
+    global current_playlist_name, is_temporary_playlist
     conn = get_db_conn()
     cur = conn.cursor()
     
     # 1. Vider la playlist active
     cur.execute("DELETE FROM local_q.playlist")
     
-    # 2. Si on est sur une playlist sauvegardée, on VIDE aussi son contenu sauvegardé
+    # 2. Si on est sur une playlist sauvegardée (hors mix temporaire), on VIDE aussi son contenu sauvegardé
     # (Comportement attendu : "Vider" vide vraiment tout)
-    if current_playlist_name and current_playlist_name != "Playlist":
+    if not is_temporary_playlist and current_playlist_name and current_playlist_name != "Playlist":
         try:
             cur.execute("SELECT id FROM saved_playlists_info WHERE name = ?", (current_playlist_name,))
             row = cur.fetchone()
@@ -985,7 +997,7 @@ def clear_playlist():
 # --- GESTION DES PLAYLISTS SAUVEGARDÉES ---
 @app.post("/api/playlists/create")
 async def create_new_playlist_db(request: Request):
-    global current_playlist_name
+    global current_playlist_name, is_temporary_playlist
     data = await request.json()
     name = data.get('name')
     
@@ -1002,6 +1014,7 @@ async def create_new_playlist_db(request: Request):
         c.execute("DELETE FROM local_q.playlist")
 
         current_playlist_name = name
+        is_temporary_playlist = False
         
         conn.commit()
 
@@ -1018,8 +1031,10 @@ async def create_new_playlist_db(request: Request):
 
 @app.post('/api/playlists/save')
 async def save_playlist(request: Request):
+    global current_playlist_name, is_temporary_playlist
     data = await request.json()
-    name = data.get('name')
+    name = (data.get('name') or '').strip()
+    activate = bool(data.get('activate', False))
     
     if not name:
         return {"error": "Nom manquant"}
@@ -1045,18 +1060,24 @@ async def save_playlist(request: Request):
         current_tracks = c.fetchall()
 
         # 3. Sauvegarder les morceaux
-        for track in current_tracks:
+        for idx, track in enumerate(current_tracks, start=1):
             c.execute("""
                 INSERT INTO saved_playlists_content (playlist_id, track_id, position)
                 VALUES (?, ?, ?)
-            """, (playlist_id, track[0], track[1]))
+            """, (playlist_id, track[0], idx))
+
+        if activate:
+            current_playlist_name = name
+            is_temporary_playlist = False
 
         conn.commit()
 
         # 🔥 AJOUT : notifier tous les devices
         bump_playlist_library_version()
+        if activate:
+            bump_playlist_active_version()
 
-        return {"status": "success", "message": "Playlist enregistrée"}
+        return {"status": "success", "message": "Playlist enregistrée", "playlist_name": current_playlist_name, "is_temporary_playlist": is_temporary_playlist}
 
     except Exception as e:
         print(f"Erreur SQL: {e}")
@@ -1070,9 +1091,9 @@ def list_saved_playlists():
     """Renvoie la liste de toutes les playlists enregistrées."""
     conn = get_db_conn(readonly=True)
     c = conn.cursor()
-    # On récupère le nom, la date, et on compte le nombre de morceaux au passage !
+    # On récupère le nom, la date, le compteur et on compte le nombre de morceaux au passage !
     c.execute("""
-        SELECT info.id, info.name, info.created_at, COUNT(content.id)
+        SELECT info.id, info.name, info.created_at, COUNT(content.id), COALESCE(info.play_count, 0)
         FROM saved_playlists_info info
         LEFT JOIN saved_playlists_content content ON info.id = content.playlist_id
         GROUP BY info.id
@@ -1082,14 +1103,29 @@ def list_saved_playlists():
     conn.close()
     return {
         "playlists": [
-            {"id": r[0], "name": r[1], "date": r[2], "count": r[3]} 
+            {"id": r[0], "name": r[1], "date": r[2], "count": r[3], "play_count": r[4]} 
             for r in rows
         ]
     }
 
+def _increment_playlist_play_count(playlist_id: int):
+    try:
+        wconn = get_db_conn(readonly=False)
+        try:
+            wconn.execute(
+                "UPDATE saved_playlists_info SET play_count = COALESCE(play_count, 0) + 1 WHERE id = ?",
+                (playlist_id,),
+            )
+            wconn.commit()
+        finally:
+            wconn.close()
+        db_config.invalidate_read_cache()
+    except Exception as e:
+        print(f">>> Warn play_count increment: {e}")
+
 @app.post("/api/playlists/load")
 async def load_saved_playlist(data: dict):
-    global shuffle_mode, current_playlist_name  # Mise à jour des deux globales
+    global shuffle_mode, current_playlist_name, is_temporary_playlist  # Mise à jour des globales
     playlist_id = data.get("id")
     if not playlist_id:
         return {"error": "ID de playlist manquant"}
@@ -1102,6 +1138,7 @@ async def load_saved_playlist(data: dict):
         res_name = c.fetchone()
         if res_name:
             current_playlist_name = res_name[0]
+        is_temporary_playlist = False
 
         # 1. On vide TOUT pour repartir à neuf
         c.execute("DELETE FROM local_q.playlist")
@@ -1121,13 +1158,80 @@ async def load_saved_playlist(data: dict):
         """, (playlist_id,))
 
         conn.commit()
-        conn.commit()
         bump_playlist_active_version()
         # On bump aussi la bibliothèque car on a potentiellement changé le focus ou l'état actif
         bump_playlist_library_version() 
+        threading.Thread(target=_increment_playlist_play_count, args=(playlist_id,), daemon=True).start()
         return {"status": "success"}
     except Exception as e:
         bump_playlist_active_version()
+        return {"error": str(e)}
+    finally:
+        conn.close()
+
+
+@app.post("/api/playlists/append")
+async def append_saved_playlist(data: dict):
+    """Ajoute une playlist à la suite de la file locale et bascule en mode mix temporaire verrouillé."""
+    global current_playlist_name, is_temporary_playlist, shuffle_mode
+    playlist_id = data.get("id")
+    if not playlist_id:
+        return {"error": "ID de playlist manquant"}
+
+    conn = get_db_conn(readonly=True)
+    c = conn.cursor()
+    try:
+        c.execute("SELECT name FROM saved_playlists_info WHERE id = ?", (playlist_id,))
+        res_name = c.fetchone()
+        if not res_name:
+            return {"error": "Playlist introuvable"}
+        added_name = res_name[0]
+
+        c.execute(
+            "SELECT track_id FROM saved_playlists_content WHERE playlist_id = ? ORDER BY position ASC",
+            (playlist_id,),
+        )
+        tracks_to_add = [r[0] for r in c.fetchall()]
+
+        c.execute("SELECT COALESCE(MAX(position), 0) FROM local_q.playlist")
+        max_pos = c.fetchone()[0] or 0
+
+        for offset, tid in enumerate(tracks_to_add, start=1):
+            c.execute(
+                "INSERT INTO local_q.playlist (track_id, position) VALUES (?, ?)",
+                (tid, max_pos + offset),
+            )
+
+        if shuffle_mode and tracks_to_add:
+            c.execute("SELECT COALESCE(MAX(position), 0) FROM local_q.shuffled_playlist")
+            shuf_max = c.fetchone()[0] or 0
+            shuffled_new = list(tracks_to_add)
+            random.shuffle(shuffled_new)
+            for offset, tid in enumerate(shuffled_new, start=1):
+                c.execute(
+                    "INSERT INTO local_q.shuffled_playlist (track_id, position) VALUES (?, ?)",
+                    (tid, shuf_max + offset),
+                )
+
+        if not current_playlist_name or current_playlist_name == "Playlist":
+            current_playlist_name = f"Mix : {added_name}"
+        elif current_playlist_name.startswith("Mix : "):
+            current_playlist_name = f"{current_playlist_name} + {added_name}"
+        else:
+            current_playlist_name = f"Mix : {current_playlist_name} + {added_name}"
+
+        is_temporary_playlist = True
+        conn.commit()
+        bump_playlist_active_version()
+        bump_playlist_library_version()
+        threading.Thread(target=_increment_playlist_play_count, args=(playlist_id,), daemon=True).start()
+        return {
+            "status": "success",
+            "playlist_name": current_playlist_name,
+            "is_temporary_playlist": True,
+            "added": len(tracks_to_add),
+        }
+    except Exception as e:
         return {"error": str(e)}
     finally:
         conn.close()
@@ -1180,19 +1284,20 @@ def rename_saved_playlist(data: dict):
 
 @app.delete("/playlist/remove/{track_id}")
 def remove_from_playlist(track_id: int):
-    global current_playlist_name
+    global current_playlist_name, is_temporary_playlist
     conn = get_db_conn()
     cur = conn.cursor()
 
     # Supprimer dans la playlist active
     cur.execute("DELETE FROM local_q.playlist WHERE track_id = ?", (track_id,))
 
-    # 🔥 Supprimer aussi dans la sauvegarde si une playlist est active
-    cur.execute("SELECT id FROM saved_playlists_info WHERE name = ?", (current_playlist_name,))
-    row = cur.fetchone()
-    if row:
-        playlist_id = row[0]
-        cur.execute("DELETE FROM saved_playlists_content WHERE playlist_id = ? AND track_id = ?", (playlist_id, track_id))
+    # 🔥 Supprimer aussi dans la sauvegarde si une playlist est active (hors mix temporaire)
+    if not is_temporary_playlist:
+        cur.execute("SELECT id FROM saved_playlists_info WHERE name = ?", (current_playlist_name,))
+        row = cur.fetchone()
+        if row:
+            playlist_id = row[0]
+            cur.execute("DELETE FROM saved_playlists_content WHERE playlist_id = ? AND track_id = ?", (playlist_id, track_id))
 
     conn.commit()
     conn.close()
@@ -1688,7 +1793,7 @@ def get_folder_ids(path: str):
 #Ajouter la liste du repertoire dans la playlist
 @app.post("/api/folder/add_to_playlist")
 async def add_folder_to_playlist_db(data: dict):
-    global current_playlist_name  # On récupère le nom de la playlist active
+    global current_playlist_name, is_temporary_playlist  # On récupère le nom de la playlist active
     path = data.get("path")
     
     if not path:
@@ -1712,10 +1817,12 @@ async def add_folder_to_playlist_db(data: dict):
         cur.execute("SELECT COALESCE(MAX(position), 0) + 1 FROM local_q.playlist")
         pos_p = cur.fetchone()[0]
 
-        # 3. Récupérer l'ID de la playlist sauvegardée via son NOM (comme ton ancien code)
-        cur.execute("SELECT id FROM saved_playlists_info WHERE name = ?", (current_playlist_name,))
-        row = cur.fetchone()
-        playlist_id = row[0] if row else None
+        # 3. Récupérer l'ID de la playlist sauvegardée via son NOM (hors mix temporaire)
+        playlist_id = None
+        if not is_temporary_playlist:
+            cur.execute("SELECT id FROM saved_playlists_info WHERE name = ?", (current_playlist_name,))
+            row = cur.fetchone()
+            playlist_id = row[0] if row else None
 
         # 4. On boucle pour tout insérer
         for t_id in track_ids:

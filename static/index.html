@@ -114,6 +114,10 @@
                     class="icon-only-btn">
                     <img src="/static/icons/createplaylist.png" alt="Créer Playlist">
                 </button>
+                <button id="saveMixBtn" onclick="saveTemporaryMix(event)" title="Sauvegarder ce mix en nouvelle playlist"
+                    class="icon-only-btn" style="display: none;">
+                    <img src="/static/icons/save.png" alt="Sauvegarder le mix">
+                </button>
             </div>
             <button id="hidePlaylistBtn" class="reduce-playlist-btn" onclick="togglePlaylist()"
                 title="Réduire le volet">
@@ -442,7 +446,7 @@
         </div>
     </div>
 
-    <script src="/static/app.js?v=20261129"></script>
+    <script src="/static/app.js?v=20261129e"></script>
     <script src="/static/settings.js?v=20261127b"></script>
 
     <!-- FOLDER PICKER MODAL -->
