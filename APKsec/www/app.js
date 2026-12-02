@@ -538,29 +538,25 @@ async function toggleAlbum(albumName, artistName, element) {
 }
 async function addFullAlbum(albumName, artistName) {
     console.log(`Préparation de l'ajout global : ${albumName}`);
+    showJukeboxToast(`⏳ Ajout de "${albumName}"...`);
 
     try {
-        // 1. On utilise ta route existante pour lister les titres
-        const response = await fetch(`${API_BASE_URL}/album_tracks?album=${encodeURIComponent(albumName)}&artist=${encodeURIComponent(artistName)}`);
+        const response = await fetch(`${API_BASE_URL}/api/album/add_to_playlist`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ album: albumName, artist: artistName })
+        });
         const data = await response.json();
 
-        if (data.tracks && data.tracks.length > 0) {
-            // 2. On boucle sur chaque piste reçue
-            for (const track of data.tracks) {
-                // On utilise ta route existante pour ajouter UN titre
-                // Le "await" ici est crucial : il attend que le Python ait fini l'insertion 
-                // avant de demander la suivante, évitant de bloquer ta base de données.
-                await fetch(`${API_BASE_URL}/playlist/add/${track.id}`, { method: "POST" });
-            }
-
-            // 3. Une fois la boucle terminée, on rafraîchit la playlist à droite
+        if (data.status === "success") {
             loadPlaylistFromServer();
-
-            // 4. On affiche l'alerte
-            alert(`L'album "${albumName}" a été ajouté à la playlist.`);
+            showJukeboxToast(`➕ "${albumName}" ajouté (${data.count || 0} titres)`);
+        } else {
+            showJukeboxToast(`⚠️ ${data.message || "Aucun morceau ajouté"}`);
         }
     } catch (err) {
         console.error("Erreur lors de l'ajout groupé :", err);
+        showJukeboxToast("⚠️ Erreur lors de l'ajout de l'album");
     }
 }
 
@@ -981,8 +977,12 @@ function toggleLocalAudio() {
             audio.pause();
             audio.src = "";
         }
-        if (typeof Capacitor !== 'undefined' && Capacitor.Plugins.JukeBox) {
-            Capacitor.Plugins.JukeBox.pause();
+        if (typeof Capacitor !== 'undefined' && Capacitor.Plugins && Capacitor.Plugins.JukeBox) {
+            if (Capacitor.Plugins.JukeBox.stop) {
+                Capacitor.Plugins.JukeBox.stop();
+            } else {
+                Capacitor.Plugins.JukeBox.pause();
+            }
         }
     }
 
@@ -1406,9 +1406,14 @@ async function checkPlaylistLibraryVersion() {
 // --- SYNCHRO AUTOMATIQUE DU VOLET DE PLAYLISTS ---
 
 let lastPlaylistVersion = 0;
+let lastLocalPlaylistMutationTime = 0;
+let lastRenderedPlaylistSig = '';
 
 async function checkPlaylistUpdate() {
     try {
+        if (Date.now() - lastLocalPlaylistMutationTime < 4500) {
+            return;
+        }
         const res = await fetch(`${API_BASE_URL}/api/playlist/version`);
         const data = await res.json();
 
@@ -1989,16 +1994,39 @@ async function addToPlaylistFromElement(target) {
     await addToPlaylist(id);
 }
 
-/* Supprimer une chanson de la playlist */
-async function removeFromPlaylist(id) {
-    await fetch(`${API_BASE_URL}/playlist/remove/${id}`, { method: "DELETE" });
-    loadPlaylistFromServer();
+/* Supprimer une chanson de la playlist (optimiste, sans figer les clics en rafale) */
+async function removeFromPlaylist(id, liElement) {
+    lastLocalPlaylistMutationTime = Date.now();
+    if (liElement && liElement.parentNode) {
+        liElement.remove();
+    }
+    playlist = playlist.filter(s => s.id !== id);
+    lastRenderedPlaylistSig = playlist.map(s => s.id).join(',');
+
+    try {
+        const res = await fetch(`${API_BASE_URL}/playlist/remove/${id}`, { method: "DELETE" });
+        if (!res.ok) {
+            loadPlaylistFromServer();
+        }
+    } catch (e) {
+        console.error("Erreur suppression playlist:", e);
+        loadPlaylistFromServer();
+    }
 }
 
 /* Rafraîchir l'affichage du panneau playlist */
 function refreshPlaylistUI() {
     const ul = document.getElementById("playlistItems");
     if (!ul) return;
+
+    const sig = playlist.map(s => s.id).join(',');
+    if (sig === lastRenderedPlaylistSig && ul.children.length === playlist.length) {
+        return;
+    }
+    lastRenderedPlaylistSig = sig;
+
+    const scrollZone = ul.closest('.playlist-scroll-zone');
+    const prevScroll = scrollZone ? scrollZone.scrollTop : 0;
 
     ul.innerHTML = "";
 
@@ -2058,7 +2086,7 @@ function refreshPlaylistUI() {
         trashBtn.classList.add("remove-btn");
         trashBtn.addEventListener("click", (e) => {
             e.stopPropagation();
-            removeFromPlaylist(song.id);
+            removeFromPlaylist(song.id, li);
         });
 
         // Assemblage (Vignette + Texte + Poubelle)
@@ -2067,6 +2095,9 @@ function refreshPlaylistUI() {
         li.appendChild(trashBtn);
         ul.appendChild(li);
     });
+    if (scrollZone) {
+        scrollZone.scrollTop = prevScroll;
+    }
 }
 
 /**
@@ -2634,7 +2665,7 @@ function showJukeboxToast(message) {
     if (!toast) {
         toast = document.createElement('div');
         toast.id = 'jukeboxToast';
-        toast.style.cssText = 'position:fixed;bottom:24px;left:50%;transform:translateX(-50%);background:#1db954;color:#000;font-weight:bold;padding:10px 18px;border-radius:24px;z-index:12000;box-shadow:0 4px 16px rgba(0,0,0,0.45);font-size:0.9rem;transition:opacity 0.25s;';
+        toast.style.cssText = 'position:fixed;bottom:24px;left:50%;transform:translateX(-50%);background:#1db954;color:#000;font-weight:bold;padding:10px 18px;border-radius:24px;z-index:12000;box-shadow:0 4px 16px rgba(0,0,0,0.45);font-size:0.9rem;transition:opacity 0.25s;pointer-events:none;';
         document.body.appendChild(toast);
     }
     toast.textContent = message;

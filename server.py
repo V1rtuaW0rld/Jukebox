@@ -11,6 +11,7 @@ import random
 import ctypes
 import asyncio
 import threading
+import unicodedata
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
@@ -513,42 +514,77 @@ async def monitor_sleep_loop():
 def read_index():
     return FileResponse(os.path.join(STATIC_PATH, "index.html"))
     
+def normalize_search_text(text: str) -> str:
+    """Normalise un texte pour une recherche insensible à la casse, aux accents et aux ligatures (œ/æ)."""
+    if not text:
+        return ""
+    decomposed = unicodedata.normalize("NFKD", str(text))
+    stripped = "".join(ch for ch in decomposed if not unicodedata.combining(ch))
+    return stripped.replace("œ", "oe").replace("Œ", "oe").replace("æ", "ae").replace("Æ", "ae").casefold()
+
+
 # Moteur de recherche principal - Version "Full Only"
 @app.get("/search")
 def search_songs(q: str = "", mode: str = "title"):
     conn = get_db_conn(readonly=True)
+    conn.create_function("NORM", 1, normalize_search_text)
     cur = conn.cursor()
-    term = f"%{q}%"
+    norm_q = normalize_search_text(q)
+    has_query = bool(norm_q)
+    term = f"%{norm_q}%"
     
     # On applique 'full = 1' strictement sur tous les modes
     # Cela garantit : Tags complets + Cover présente (si tu as mis à jour l'indexeur)
     
     if mode == "artist":
         # On groupe par album : un artiste peut avoir plusieurs albums "full"
-        query = """SELECT MIN(id), album, artist, album 
-                   FROM tracks 
-                   WHERE artist LIKE ? AND full = 1
-                   GROUP BY album 
-                   ORDER BY album ASC"""
-        cur.execute(query, (term,))
+        if has_query:
+            query = """SELECT MIN(id), album, artist, album 
+                       FROM tracks 
+                       WHERE NORM(artist) LIKE ? AND full = 1
+                       GROUP BY album 
+                       ORDER BY album ASC"""
+            cur.execute(query, (term,))
+        else:
+            query = """SELECT MIN(id), album, artist, album 
+                       FROM tracks 
+                       WHERE full = 1
+                       GROUP BY album 
+                       ORDER BY album ASC"""
+            cur.execute(query)
         
     elif mode == "album":
         # On n'affiche que les disques dont l'indexation est parfaite
-        query = """SELECT MIN(id), album, artist, album 
-                   FROM tracks 
-                   WHERE album LIKE ? AND full = 1
-                   GROUP BY album, artist 
-                   ORDER BY album ASC"""
-        cur.execute(query, (term,))
+        if has_query:
+            query = """SELECT MIN(id), album, artist, album 
+                       FROM tracks 
+                       WHERE NORM(album) LIKE ? AND full = 1
+                       GROUP BY album, artist 
+                       ORDER BY album ASC"""
+            cur.execute(query, (term,))
+        else:
+            query = """SELECT MIN(id), album, artist, album 
+                       FROM tracks 
+                       WHERE full = 1
+                       GROUP BY album, artist 
+                       ORDER BY album ASC"""
+            cur.execute(query)
         
     else:
         # Mode titre : évite de polluer les résultats avec des noms de fichiers bruts
         # On ajoute 'path' pour permettre le tri "Album -> Piste"
-        query = """SELECT id, title, artist, album, path 
-                   FROM tracks 
-                   WHERE (title LIKE ? OR artist LIKE ?) AND full = 1
-                   ORDER BY album ASC, title ASC"""
-        cur.execute(query, (term, term))
+        if has_query:
+            query = """SELECT id, title, artist, album, path 
+                       FROM tracks 
+                       WHERE (NORM(title) LIKE ? OR NORM(artist) LIKE ?) AND full = 1
+                       ORDER BY album ASC, title ASC"""
+            cur.execute(query, (term, term))
+        else:
+            query = """SELECT id, title, artist, album, path 
+                       FROM tracks 
+                       WHERE full = 1
+                       ORDER BY album ASC, title ASC"""
+            cur.execute(query)
 
     songs = cur.fetchall()
     conn.close()
@@ -611,6 +647,60 @@ def get_album_tracks(album: str, artist: str):
     track_list.sort(key=lambda x: natural_key(os.path.basename(x['path'])))
 
     return {"tracks": track_list}
+
+
+@app.post("/api/album/add_to_playlist")
+async def add_album_to_playlist_batch(data: dict):
+    """Ajoute toutes les pistes d'un album en une seule transaction SQLite."""
+    global current_playlist_name, is_temporary_playlist
+    album = data.get("album")
+    artist = data.get("artist")
+    if not album or artist is None:
+        return {"status": "error", "message": "Paramètres album/artist manquants"}
+
+    conn = get_db_conn(readonly=False)
+    cur = conn.cursor()
+    try:
+        cur.execute(
+            """SELECT id, path FROM tracks
+               WHERE album = ? AND artist = ? AND full = 1
+               ORDER BY path ASC""",
+            (album, artist),
+        )
+        rows = cur.fetchall()
+        rows.sort(key=lambda r: natural_key(os.path.basename(r[1])))
+        track_ids = [r[0] for r in rows]
+
+        if not track_ids:
+            return {"status": "error", "message": "Aucun morceau trouvé"}
+
+        cur.execute("SELECT COALESCE(MAX(position), 0) + 1 FROM local_q.playlist")
+        pos_p = cur.fetchone()[0]
+
+        playlist_id = None
+        if not is_temporary_playlist:
+            cur.execute("SELECT id FROM saved_playlists_info WHERE name = ?", (current_playlist_name,))
+            row = cur.fetchone()
+            playlist_id = row[0] if row else None
+
+        for tid in track_ids:
+            cur.execute("INSERT INTO local_q.playlist (track_id, position) VALUES (?, ?)", (tid, pos_p))
+            if playlist_id:
+                cur.execute(
+                    "INSERT INTO saved_playlists_content (playlist_id, track_id, position) VALUES (?, ?, ?)",
+                    (playlist_id, tid, pos_p),
+                )
+            pos_p += 1
+
+        conn.commit()
+        bump_playlist_library_version()
+        bump_playlist_active_version()
+        return {"status": "success", "count": len(track_ids)}
+    except Exception as e:
+        print(f"Erreur Album Batch Add: {e}")
+        return {"status": "error", "message": str(e)}
+    finally:
+        conn.close()
 @app.get("/audio-devices")
 def get_audio_devices():
     """Récupère la liste des noms 'FriendlyName' des sorties audio actives via PowerShell."""
@@ -2025,6 +2115,7 @@ async def download_cover(request: Request):
 ######################################## ROUTE LANCER LA FULL RÉ-INDEXATION ########################################
 
 import threading
+import unicodedata
 from fastapi.responses import StreamingResponse
 import indexMusicinDB
 import fastReIndex

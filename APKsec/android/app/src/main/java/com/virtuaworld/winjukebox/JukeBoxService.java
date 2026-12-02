@@ -292,10 +292,18 @@ public class JukeBoxService extends MediaBrowserServiceCompat implements AudioMa
     }
 
     private void startSyncLoop() {
-        if (scheduler == null) {
+        if (scheduler == null || scheduler.isShutdown()) {
             scheduler = Executors.newSingleThreadScheduledExecutor();
             scheduler.scheduleAtFixedRate(this::pollServer, 0, 2, TimeUnit.SECONDS);
             sendNativeLog("Native Sync Loop Started");
+        }
+    }
+
+    private void stopSyncLoop() {
+        if (scheduler != null) {
+            scheduler.shutdownNow();
+            scheduler = null;
+            sendNativeLog("Native Sync Loop Stopped");
         }
     }
 
@@ -369,6 +377,14 @@ public class JukeBoxService extends MediaBrowserServiceCompat implements AudioMa
                 });
             } else if (newTrackId != null && newTrackId.equals(currentServerTrackId)) {
                 // WATCHDOG: If we are supposed to be playing but we stopped (error or end)
+                if (lastKnownServerPaused) {
+                    new Handler(Looper.getMainLooper()).post(() -> {
+                        if (mediaPlayer != null && mediaPlayer.isPlaying()) {
+                            pause();
+                        }
+                    });
+                    return;
+                }
                 if (pausedByAudioFocus) {
                     return; // Respect another app holding audio focus (YouTube, VLC, call...)
                 }
@@ -472,6 +488,51 @@ public class JukeBoxService extends MediaBrowserServiceCompat implements AudioMa
         }
     }
 
+    public void stopStreaming() {
+        sendNativeLog("Stopping Native Streaming Service");
+        isTransitioning = false;
+        isPrepared = false;
+        pausedByAudioFocus = false;
+        currentUrl = "";
+        currentServerTrackId = null;
+        lastFinishedTrackId = null;
+        stopSyncLoop();
+        new Handler(Looper.getMainLooper()).post(() -> {
+            try {
+                if (mediaPlayer != null) {
+                    try {
+                        if (mediaPlayer.isPlaying()) {
+                            mediaPlayer.stop();
+                        }
+                    } catch (Exception ignored) {}
+                    try {
+                        mediaPlayer.reset();
+                    } catch (Exception ignored) {}
+                }
+            } catch (Exception ignored) {}
+            try {
+                if (wakeLock != null && wakeLock.isHeld()) wakeLock.release();
+                if (wifiLock != null && wifiLock.isHeld()) wifiLock.release();
+            } catch (Exception ignored) {}
+            try {
+                if (mediaSession != null) {
+                    updatePlaybackState(PlaybackStateCompat.STATE_STOPPED);
+                    mediaSession.setActive(false);
+                }
+            } catch (Exception ignored) {}
+            try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                    stopForeground(STOP_FOREGROUND_REMOVE);
+                } else {
+                    stopForeground(true);
+                }
+            } catch (Exception ignored) {}
+            try {
+                stopSelf();
+            } catch (Exception ignored) {}
+        });
+    }
+
     public void pause() {
         isTransitioning = false;
         if (isPrepared && mediaPlayer.isPlaying()) {
@@ -573,9 +634,16 @@ public class JukeBoxService extends MediaBrowserServiceCompat implements AudioMa
     // --- INTERNAL HELPERS ---
 
     private void updatePlaybackState(int state) {
-        long position = mediaPlayer != null ? mediaPlayer.getCurrentPosition() : 0;
+        long position = 0;
+        try {
+            if (isPrepared && mediaPlayer != null) {
+                position = mediaPlayer.getCurrentPosition();
+            }
+        } catch (Exception ignored) {}
         stateBuilder.setState(state, position, 1.0f);
-        mediaSession.setPlaybackState(stateBuilder.build());
+        if (mediaSession != null) {
+            mediaSession.setPlaybackState(stateBuilder.build());
+        }
     }
 
     private boolean requestAudioFocus() {
@@ -822,19 +890,27 @@ public class JukeBoxService extends MediaBrowserServiceCompat implements AudioMa
 
     @Override
     public void onDestroy() {
-        if (scheduler != null) {
-            scheduler.shutdownNow();
+        stopSyncLoop();
+        try {
+            if (wifiLock != null && wifiLock.isHeld()) wifiLock.release();
+            if (wakeLock != null && wakeLock.isHeld()) wakeLock.release();
+        } catch (Exception ignored) {}
+        try {
+            if (mediaSession != null) {
+                mediaSession.setActive(false);
+                mediaSession.release();
+                mediaSession = null;
+            }
+        } catch (Exception ignored) {}
+        try {
+            if (mediaPlayer != null) {
+                mediaPlayer.release();
+                mediaPlayer = null;
+            }
+        } catch (Exception ignored) {}
+        if (instance == this) {
+            instance = null;
         }
-        if (wifiLock != null && wifiLock.isHeld()) {
-            wifiLock.release();
-        }
-        if (wakeLock != null && wakeLock.isHeld()) {
-            wakeLock.release();
-        }
-        if (mediaSession != null)
-            mediaSession.release();
-        if (mediaPlayer != null)
-            mediaPlayer.release();
         super.onDestroy();
     }
 }

@@ -88,6 +88,14 @@ public class JukeBoxPlugin extends Plugin {
     }
 
     @PluginMethod
+    public void stop(PluginCall call) {
+        if (JukeBoxService.instance != null) {
+            JukeBoxService.instance.stopStreaming();
+        }
+        call.resolve();
+    }
+
+    @PluginMethod
     public void resume(PluginCall call) {
         if (JukeBoxService.instance != null) {
             JukeBoxService.instance.resume();
