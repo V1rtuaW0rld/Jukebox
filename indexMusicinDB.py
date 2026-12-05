@@ -269,8 +269,14 @@ def scan_music():
     total = len(all_files)
     logging.info(f"{total} fichiers trouvés.")
 
-    # Etape 2 : Traitement
+    # Etape 2 : Traitement (préchargement mémoire pour éviter 15 000+ requêtes unitaires sur NAS)
+    existing_tracks = {}
+    c.execute("SELECT id, path, file_size, file_mtime FROM tracks")
+    for db_id, db_path, db_size, db_mtime in c.fetchall():
+        existing_tracks[os.path.normpath(db_path)] = (db_id, db_size, db_mtime)
+
     data_to_upsert = []
+    unchanged_ids = []
     cover_cache = {}
     
     # On initialise tqdm sur la liste des fichiers
@@ -309,16 +315,19 @@ def scan_music():
             continue # Fichier inaccessible, on passe
 
         # --- LOGIQUE DE SAUT (BYPASS) ---
-        # Si le chemin existe ET que la taille/date correspondent, on ne fait RIEN apart mettre à jour last_seen
-        c.execute("SELECT id, file_size, file_mtime FROM tracks WHERE path = ?", (full_path,))
-        row = c.fetchone()
+        # Si le chemin existe ET que la taille/date correspondent, on ne fait RIEN à part regrouper last_seen
+        row = existing_tracks.get(os.path.normpath(full_path))
         
         if row:
             db_id, db_size, db_mtime = row
             # On vérifie que db_mtime n'est pas None (cas des anciens enregistrements)
             if db_mtime is not None and db_size == f_size_actual and abs(db_mtime - f_mtime_actual) < 1.0:
-                # Le fichier est identique. On met juste à jour last_seen.
-                c.execute("UPDATE tracks SET last_seen = ? WHERE id = ?", (current_timestamp, db_id))
+                # Le fichier est identique. On regroupe la mise à jour last_seen par lots de 500.
+                unchanged_ids.append((current_timestamp, db_id))
+                if len(unchanged_ids) >= 500:
+                    c.executemany("UPDATE tracks SET last_seen = ? WHERE id = ?", unchanged_ids)
+                    conn.commit()
+                    unchanged_ids = []
                 continue
 
         # --- SI ON ARRIVE ICI : LE FICHIER EST NOUVEAU OU CHANGÉ ---
@@ -438,10 +447,15 @@ def scan_music():
                     file_size=excluded.file_size,
                     file_mtime=excluded.file_mtime
             """, data_to_upsert)
+            conn.commit()
             data_to_upsert = []
 
     # On ferme la barre à la fin
     pbar.close()
+
+    if unchanged_ids:
+        c.executemany("UPDATE tracks SET last_seen = ? WHERE id = ?", unchanged_ids)
+        unchanged_ids = []
 
     # Finalisation du dernier bloc
     if data_to_upsert:

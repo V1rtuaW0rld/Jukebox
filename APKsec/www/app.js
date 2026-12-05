@@ -3706,6 +3706,35 @@ window.seek = seek;
 window.playNext = playNext;
 window.playPrevious = playPrevious;
 window.promptSavePlaylist = promptSavePlaylist;
+function openCoverLightbox() {
+    const coverEl = document.getElementById('current-cover');
+    const modal = document.getElementById('coverLightboxModal');
+    const img = document.getElementById('coverLightboxImg');
+    const caption = document.getElementById('coverLightboxCaption');
+    if (!coverEl || !modal || !img || !coverEl.src) return;
+
+    img.src = coverEl.src;
+    if (caption) {
+        const t = document.getElementById('trackTitle')?.textContent?.trim() || '';
+        const a = document.getElementById('trackArtist')?.textContent?.trim() || '';
+        const al = document.getElementById('trackAlbum')?.textContent?.trim() || '';
+        const parts = [t, a, al].filter(x => x && x !== '---');
+        caption.textContent = parts.join(' — ');
+    }
+    modal.style.display = 'flex';
+}
+
+function closeCoverLightbox() {
+    const modal = document.getElementById('coverLightboxModal');
+    if (modal) modal.style.display = 'none';
+}
+
+document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') closeCoverLightbox();
+});
+
+window.openCoverLightbox = openCoverLightbox;
+window.closeCoverLightbox = closeCoverLightbox;
 window.showLibrary = showLibrary;
 window.loadSavedPlaylist = loadSavedPlaylist;
 window.deleteSavedPlaylist = deleteSavedPlaylist;

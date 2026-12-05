@@ -152,13 +152,18 @@ def fast_scan_statut_full():
     # Sécurité : Si L est trop vieux (ex: 0), on force une date récente pour ne pas tout ignorer
     # Ou l'inverse : Si L est 0, on recheck tout.
 
-    # 2. CHARGEMENT DU CACHE MTIME (Normalisation des chemins)
+    # 2. CHARGEMENT DU CACHE MTIME + INDEX MÉMOIRE (1 seule requête au lieu de milliers sur le NAS)
     db_mtimes = {}
-    c.execute("SELECT path, folder_mtime FROM tracks")
-    for p, m in c.fetchall():
+    existing_by_path = {}
+    folder_tracks = {}
+    c.execute("SELECT id, path, folder_mtime FROM tracks")
+    for t_id, p, m in c.fetchall():
         d = os.path.normpath(os.path.dirname(p))
         if d not in db_mtimes or (m and m > db_mtimes.get(d, 0)):
             db_mtimes[d] = m
+        norm_p = os.path.normpath(p)
+        existing_by_path[norm_p] = t_id
+        folder_tracks.setdefault(d, []).append((t_id, norm_p))
 
     # JALON 2 : Cache chargé
     send_update({"status": "running", "current": 30, "total": 100})
@@ -167,6 +172,7 @@ def fast_scan_statut_full():
     count_tracks_updated = 0
     count_shortlist = 0
     count_deleted = 0
+    dirty_folders = 0
     seen_folders = set()
     norm_music_folder = os.path.normpath(MUSIC_FOLDER)
 
@@ -191,31 +197,34 @@ def fast_scan_statut_full():
             if normalized_root in db_mtimes and abs(mtime_nas - mtime_bdd) < 0.01:
                 continue
 
+            music_files = [f for f in files if f.lower().endswith(('.mp3', '.wma'))]
+            existing_in_folder = folder_tracks.get(normalized_root, [])
+
+            # Dossier parent (ex: artiste) sans fichier audio ni piste directe en BDD : rien à écrire
+            if not music_files and not existing_in_folder:
+                continue
 
             count_shortlist += 1
             
             if progress < 90:
                 progress += 1
             
-            # DEBUG: Affichage pour savoir ce qui est traité
-            # print(f"DEBUG: Traitement de {root}")
             send_update({"status": "running", "current": progress, "total": 100, "folder": os.path.basename(root)})
             
-            # --- ÉTAPE 3 : RÉINDEXATION RÉELLE ---
-            music_files = [f for f in files if f.lower().endswith(('.mp3', '.wma'))]
-            
-            # Recherche Smart Cover
-            current_cover = find_cover(root)
             now_ts = time.time()
+            folder_dirty = False
+            seen_in_folder = set()
 
             if music_files:
+                # Recherche Smart Cover uniquement s'il y a de la musique dans ce dossier
+                current_cover = find_cover(root)
                 count_folders_updated += 1
                 for f_name in music_files:
-                    full_path = os.path.join(root, f_name)
+                    full_path = os.path.normpath(os.path.join(root, f_name))
+                    seen_in_folder.add(full_path)
                     f_hash, f_size, f_duration = get_file_info(full_path)
                     
-                    c.execute("SELECT id FROM tracks WHERE path = ?", (full_path,))
-                    row_exists = c.fetchone()
+                    row_exists = existing_by_path.get(full_path)
 
                     if not row_exists:
                         c.execute("""
@@ -226,7 +235,9 @@ def fast_scan_statut_full():
                         relic = c.fetchone()
                         if relic:
                             c.execute("UPDATE tracks SET path = ?, last_seen = ? WHERE id = ?", (full_path, now_ts, relic[0]))
+                            existing_by_path[full_path] = relic[0]
                             count_tracks_updated += 1
+                            folder_dirty = True
                             continue
 
                     # EXTRACTION TAGS
@@ -234,7 +245,6 @@ def fast_scan_statut_full():
                     if f_name.lower().endswith(".mp3"):
                         try:
                             audio = ID3(full_path)
-                            # title = get_clean_tag(audio, 'TIT2') or f_name
                             title = os.path.splitext(f_name)[0]
                             artist = get_clean_tag(audio, 'TPE1')
                             album = get_clean_tag(audio, 'TALB')
@@ -242,7 +252,6 @@ def fast_scan_statut_full():
                     elif f_name.lower().endswith(".wma"):
                         try:
                             audio = ASF(full_path)
-                            # title = str(audio["Title"][0]) if "Title" in audio else f_name
                             title = os.path.splitext(f_name)[0]
                             artist = str(audio["WM/Author"][0]) if "WM/Author" in audio else ""
                             album = str(audio["WM/AlbumTitle"][0]) if "WM/AlbumTitle" in audio else ""
@@ -261,26 +270,26 @@ def fast_scan_statut_full():
                             last_seen=excluded.last_seen, hash=excluded.hash, duration=excluded.duration, file_size=excluded.file_size
                     """, (title, artist, album, full_path, current_cover, is_full, mtime_nas, now_ts, f_hash, f_duration, f_size))
                     count_tracks_updated += 1
+                    folder_dirty = True
 
-            # --- NETTOYAGE CHIRURGICAL NON-RÉCURSIF DU DOSSIER ---
-            # On ne supprime que les fichiers DIRECTEMENT dans ce dossier
-            prefix = root + os.sep
-            c.execute("SELECT id, path FROM tracks WHERE path LIKE ? AND last_seen < ?", (prefix + '%', now_ts))
-            to_delete = []
-            for g_id, g_path in c.fetchall():
-                # On vérifie qu'il n'y a pas d'autre dossier dans la partie restante
-                relative = g_path[len(prefix):]
-                if os.sep not in relative and '/' not in relative:
-                    to_delete.append(g_id)
+            # --- NETTOYAGE CHIRURGICAL NON-RÉCURSIF DU DOSSIER (en mémoire) ---
+            for g_id, g_path in existing_in_folder:
+                if g_path not in seen_in_folder:
+                    c.execute("DELETE FROM tracks WHERE id = ?", (g_id,))
+                    count_deleted += 1
+                    folder_dirty = True
             
-            for g_id in to_delete:
-                c.execute("DELETE FROM tracks WHERE id = ?", (g_id,))
-                count_deleted += 1
-            
-            conn.commit()
+            if folder_dirty:
+                dirty_folders += 1
+                if dirty_folders >= 20:
+                    conn.commit()
+                    dirty_folders = 0
 
         except Exception as e:
             pass
+
+    if dirty_folders > 0:
+        conn.commit()
 
     # 4.bis NETTOYAGE DES DOSSIERS ENTIERS SUPPRIMÉS (Avec garde-fou)
     db_folders = set(db_mtimes.keys())
