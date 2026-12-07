@@ -1853,7 +1853,7 @@ async function updateStatus() {
                 apkLog("Synchro : Pause forcée");
                 if (JukeBox) await JukeBox.pause();
                 else if (fallbackAudio) fallbackAudio.pause();
-            } else if (!serverPaused && !isNativePlaying && streamUrl && !nativeState.pausedByFocus) {
+            } else if (!serverPaused && !isNativePlaying && streamUrl && !nativeState.pausedByFocus && !nativeState.isPreparing) {
                 // ANTI-HICCUP: Don't force resume if we are near the end of the song
                 // Correction : duration est à la racine de data, pas dans data.track
                 const duration = data.duration || 0;
@@ -1878,7 +1878,7 @@ async function updateStatus() {
             // 2. OU SI le serveur joue, qu'on a une URL, mais qu'on est largué (ex: au début du stream)
             const duration = data.duration || 0;
             const isNearEnd = (duration > 0 && serverPos > duration - 10);
-            const shouldSync = !ghostRestartLock && !isNearEnd && (isNativePlaying || (!serverPaused && streamUrl && Math.abs(drift) > maxLag));
+            const shouldSync = !ghostRestartLock && !isNearEnd && !nativeState.isPreparing && (isNativePlaying || (!serverPaused && streamUrl && Math.abs(drift) > maxLag));
 
             if (shouldSync && !isDragging && !isDraggingPl) {
                 if (drift > maxLead) {

@@ -128,10 +128,12 @@ public class JukeBoxPlugin extends Plugin {
             ret.put("duration", JukeBoxService.instance.getDuration());
             ret.put("isPlaying", JukeBoxService.instance.isPlaying());
             ret.put("pausedByFocus", JukeBoxService.instance.isPausedByAudioFocus());
+            ret.put("isPreparing", JukeBoxService.instance.isPreparing());
         } else {
             ret.put("pos", 0);
             ret.put("isPlaying", false);
             ret.put("pausedByFocus", false);
+            ret.put("isPreparing", false);
         }
         call.resolve(ret);
     }

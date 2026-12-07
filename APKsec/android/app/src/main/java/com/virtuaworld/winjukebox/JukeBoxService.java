@@ -399,6 +399,9 @@ public class JukeBoxService extends MediaBrowserServiceCompat implements AudioMa
                 }
 
                 new Handler(Looper.getMainLooper()).post(() -> {
+                    if (isTransitioning && (System.currentTimeMillis() - lastPlayRequestTime < 10000)) {
+                        return; // prepareAsync() in progress (e.g. Wi-Fi NAS hop), do not abort it
+                    }
                     if (mediaPlayer != null && !mediaPlayer.isPlaying() && !status.optBoolean("paused", false)) {
                         double serverPos = status.optDouble("pos", 0);
                         double duration = status.optDouble("duration", 0);
@@ -544,12 +547,19 @@ public class JukeBoxService extends MediaBrowserServiceCompat implements AudioMa
         }
     }
 
+    public boolean isPreparing() {
+        return isTransitioning && !isPrepared && (System.currentTimeMillis() - lastPlayRequestTime < 10000);
+    }
+
     public void resume() {
         // Anti-hiccup: don't allow resume if we just finished a track
         long delta = System.currentTimeMillis() - lastCompletionTime;
         if (delta < 3000) {
             sendNativeLog("Anti-Hiccup: Blocking resume during 3s lock");
             return;
+        }
+        if (isPreparing()) {
+            return; // Let in-flight prepareAsync() finish
         }
 
         pausedByAudioFocus = false;
