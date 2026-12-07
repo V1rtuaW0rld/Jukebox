@@ -82,6 +82,7 @@ FAST_SCAN_STATUS_PATH = os.path.join(base_path, "fast_scan_status.json")
 STATIC_PATH = os.path.join(BASE_DIR, "static")
 IPC_PIPE = r"\\.\pipe\mpv-juke"
 shuffle_mode = False 
+repeat_mode = "off"  # "off" | "all" | "one"
 current_playing_id = None
 DEVICE_ID = "auto"
 current_volume = 70
@@ -382,6 +383,10 @@ def handle_next(current_id):
             row = cur.fetchone()
             if row:
                 return {"id": row[0]}
+            elif repeat_mode == "all":
+                cur.execute("SELECT track_id FROM local_q.playlist_album ORDER BY position ASC LIMIT 1")
+                first_a = cur.fetchone()
+                return {"id": first_a[0] if first_a else None}
             else:
                 cur.execute("DELETE FROM local_q.playlist_album")
                 conn.commit()
@@ -414,6 +419,9 @@ def handle_next(current_id):
             cur.execute(f"SELECT track_id FROM {table} ORDER BY position ASC LIMIT 1")
         
         row = cur.fetchone()
+        if not row and repeat_mode == "all":
+            cur.execute(f"SELECT track_id FROM {table} ORDER BY position ASC LIMIT 1")
+            row = cur.fetchone()
         return {"id": row[0] if row else None}
 
     except Exception as e:
@@ -919,6 +927,7 @@ def get_status():
         "is_temporary_playlist": is_temporary_playlist,
         "library": playlists_data,
         "shuffle": shuffle_mode,
+        "repeat": repeat_mode,
         "scan": scan_info
     }
 
@@ -1451,20 +1460,53 @@ def shuffle_status():
     return {"shuffle": shuffle_mode}
 
 
+# --- REPEAT ---
+@app.post("/repeat/cycle")
+def cycle_repeat():
+    global repeat_mode
+    order = ["off", "all", "one"]
+    idx = order.index(repeat_mode) if repeat_mode in order else 0
+    repeat_mode = order[(idx + 1) % len(order)]
+    return {"repeat": repeat_mode}
+
+
+@app.get("/repeat/status")
+def repeat_status():
+    return {"repeat": repeat_mode}
+
+
 # Route pour obtenir la prochaine chanson
 from fastapi import Query
 from typing import Union
 
 @app.get("/next")
 def get_next(current_id: str = Query(None)):
-    global current_playing_id, current_mode, current_source, current_folder_index
+    global current_playing_id, current_mode, current_source, current_folder_index, repeat_mode
     
     # 1. Déterminer l'ID sur lequel on se base
     target_id = current_id
     if current_id in [None, "undefined", "", "null"]:
         target_id = current_playing_id
 
-    print(f">>> ROUTE /next : Cible actuelle = {target_id}")
+    print(f">>> ROUTE /next : Cible actuelle = {target_id} | repeat={repeat_mode}")
+
+    # --- CAS REPEAT ONE ---
+    if repeat_mode == "one" and target_id not in [None, "undefined", "", "null"]:
+        if current_source == "playlist_folder" or str(target_id).startswith("folder_"):
+            try:
+                idx_actuel = int(str(target_id).split("_")[1]) if "folder_" in str(target_id) else (current_folder_index or 0)
+                return play_folder_track_pos(idx_actuel)
+            except Exception:
+                pass
+        elif current_mode == "folder":
+            play_song_by_path(str(target_id))
+            return {"status": "playing", "mode": "folder", "id": target_id}
+        else:
+            conn = get_db_conn(readonly=True)
+            res = conn.execute("SELECT path FROM tracks WHERE id=?", (target_id,)).fetchone()
+            conn.close()
+            if res:
+                return universal_player(res[0], current_mode, int(target_id))
 
     # --- CAS MODE FOLDER ---
     if current_source == "playlist_folder" or (target_id and str(target_id).startswith("folder_")):

@@ -210,14 +210,16 @@
                     <button id="plNextBtn" title="Suivant" style="transform: scale(0.9);"></button>
                 </div>
 
-                <!-- Playlist Actions (Shuffle & Trash) -->
+                <!-- Playlist Actions (Repeat, Shuffle & Trash) -->
                 <div class="playlist-actions"
-                    style="padding: 0; gap: 10px; position: absolute; right: 0; top: 50%; transform: translateY(-50%); display:flex; align-items:center;">
+                    style="padding: 0; gap: 8px; position: absolute; right: 0; top: 50%; transform: translateY(-50%); display:flex; align-items:center;">
 
                     <button id="plLocalAudioBtn" onclick="toggleLocalAudio()"
                         style="background:none; border:none; font-size:1.5rem; cursor:pointer; opacity:0.5;"
                         title="Lecture locale sur cet appareil">📱</button>
 
+                    <button id="repeatPlaylistBtn" class="icon-only-btn inactive" title="Répétition : Désactivée"><img
+                            src="icons/repeatall.png" alt="Repeat"></button>
                     <button id="shufflePlaylistBtn" class="icon-only-btn" title="Lecture aléatoire"><img
                             src="icons/shuffle.png" alt="Shuffle"></button>
                     <button id="clearPlaylistBtn" title="Vider la playlist">🗑️</button>

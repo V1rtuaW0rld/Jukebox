@@ -1431,6 +1431,10 @@ async function updateStatus() {
                 sbtn.classList.toggle("inactive", !data.shuffle);
             }
         }
+        if (data.repeat !== undefined) {
+            repeatMode = data.repeat || "off";
+            updateRepeatButton();
+        }
 
         // --- SYNCHRO DU SCAN DANS updateStatus() ---
         if (data.scan) {
@@ -1866,6 +1870,13 @@ function initPlaylistPanel() {
         });
     }
 
+    const repeatPlaylistBtn = document.getElementById("repeatPlaylistBtn");
+    if (repeatPlaylistBtn) {
+        repeatPlaylistBtn.addEventListener("click", () => {
+            cycleRepeat();
+        });
+    }
+
     // Dans initPlaylistPanel, remplace les blocs nextBtn et prevBtn par :
     if (nextBtn) {
         nextBtn.addEventListener("click", () => {
@@ -1921,8 +1932,37 @@ function initPlaylistPanel() {
 }
 
 
-/* Ajout des helpers shuffle */
+/* Ajout des helpers shuffle & repeat */
 let shuffleActive = false;
+let repeatMode = "off";
+
+function updateRepeatButton() {
+    const btn = document.getElementById("repeatPlaylistBtn");
+    if (!btn) return;
+    const img = btn.querySelector("img");
+    if (img) {
+        img.src = repeatMode === "one" ? "/static/icons/repeatone.png" : "/static/icons/repeatall.png";
+    }
+    btn.classList.toggle("active", repeatMode !== "off");
+    btn.classList.toggle("inactive", repeatMode === "off");
+    if (repeatMode === "one") btn.title = "Répétition : Titre en cours";
+    else if (repeatMode === "all") btn.title = "Répétition : Toute la liste";
+    else btn.title = "Répétition : Désactivée";
+}
+
+async function cycleRepeat() {
+    try {
+        const res = await fetch("/repeat/cycle", { method: "POST" });
+        const data = await res.json();
+        if (data.repeat) {
+            repeatMode = data.repeat;
+            updateRepeatButton();
+        }
+    } catch (e) {
+        console.warn("Erreur /repeat/cycle", e);
+    }
+}
+window.cycleRepeat = cycleRepeat;
 
 async function refreshShuffleStatus() { // Déclarée comme ça, c'est parfait
     try {

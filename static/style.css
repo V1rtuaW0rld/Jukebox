@@ -960,16 +960,14 @@ body::before {
     cursor: pointer;
     display: inline-flex;
     align-items: center;
+    justify-content: center;
     vertical-align: middle;
     transition: transform 0.1s;
-
-    /* AJOUT ICI : Descend le bouton de 3 pixels */
-    transform: translateY(4px);
+    transform: translateY(0);
 }
 
 .icon-only-btn:hover {
-    /* On combine le zoom et le décalage pour ne pas que ça saute au survol */
-    transform: translateY(4px) scale(1.1);
+    transform: scale(1.1);
 }
 
 /* Taille de l'image PNG dans le volet de droite */
@@ -1044,6 +1042,7 @@ body::before {
 }
 
 /* === ÉTAT ÉTEINT (Image 1) === */
+#repeatPlaylistBtn.inactive img,
 #shufflePlaylistBtn.inactive img {
     filter: brightness(0.4) grayscale(1);
     /* Très sombre et gris */
@@ -1051,6 +1050,7 @@ body::before {
 }
 
 /* === ÉTAT ALLUMÉ (Image 2 - Effet Néon) === */
+#repeatPlaylistBtn.active img,
 #shufflePlaylistBtn.active img {
     /* 1. On boost la luminosité du blanc */
     /* 2. On ajoute le halo bleu électrique (drop-shadow) */
@@ -1081,18 +1081,15 @@ body::before {
 
     /* --- LES AJUSTEMENTS DE PRÉCISION --- */
     margin-left: -7px;
-    /* La décale vers la gauche */
-    margin-right: px;
-    /* Ajoute un petit cran de sécurité à droite du bord */
-    transform: translateY(2px);
-    /* Ajusté pour l'alignement vertical */
+    margin-right: 0;
+    transform: translateY(0);
+    line-height: 1;
 }
 
 #clearPlaylistBtn:hover {
     opacity: 1;
     filter: drop-shadow(0 0 8px #ff4444);
-    /* Attention : on garde le translateY dans le transform du hover pour éviter qu'elle saute */
-    transform: translateY(2px) scale(1.1);
+    transform: scale(1.1);
 }
 
 
